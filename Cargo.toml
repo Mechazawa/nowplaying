@@ -1,0 +1,12 @@
+[package]
+name = "nowplaying"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+clap = { version = "4.6.1", features = ["derive"] }
+rusty-chromaprint = "0.3.0"
+slint = { version = "1.16.1", default-features = false, features = ["compat-1-2", "std", "backend-winit", "backend-linuxkms", "renderer-femtovg"] }
+
+[build-dependencies]
+slint-build = "1.16.1"

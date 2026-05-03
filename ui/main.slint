@@ -1,0 +1,33 @@
+export component MainWindow inherits Window {
+    title: "nowplaying";
+    background: #0a0a0a;
+    preferred-width: 1280px;
+    preferred-height: 720px;
+
+    in property <string> track-title: "—";
+    in property <string> track-artist: "Listening…";
+
+    Rectangle {
+        background: #0a0a0a;
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 12px;
+            padding: 64px;
+
+            Text {
+                text: track-title;
+                color: #ffffff;
+                font-size: 48px;
+                font-weight: 700;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: track-artist;
+                color: #b0b0b0;
+                font-size: 28px;
+                horizontal-alignment: center;
+            }
+        }
+    }
+}
