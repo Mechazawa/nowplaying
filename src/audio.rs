@@ -18,6 +18,10 @@ impl AudioInputSource {
             .unwrap_or_default()
     }
 
+    pub fn default_config(&self) -> Result<SupportedStreamConfig> {
+        Ok(self.0.default_input_config()?)
+    }
+
     pub fn find(needle: &str) -> Option<Self> {
         let host = cpal::default_host();
         let needle_lc = needle.to_lowercase();
@@ -39,7 +43,7 @@ impl AudioInputSource {
         mut on_samples: F,
         config: Option<&SupportedStreamConfig>,
     ) -> Result<Stream> {
-        let config_default = self.0.default_input_config()?;
+        let config_default = self.default_config()?;
         let config = config.map_or(config_default, |c| c.clone());
 
         let channels = config.channels() as usize;
@@ -110,7 +114,7 @@ impl Debug for AudioInputSource {
 
         write!(f, "{name} ")?;
 
-        match self.0.default_input_config() {
+        match self.default_config() {
             Ok(cfg) => write!(
                 f,
                 "[default: ch={} rate={} fmt={:?}]",
