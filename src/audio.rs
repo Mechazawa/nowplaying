@@ -54,14 +54,14 @@ impl AudioInputSource {
         let stream = match config.sample_format() {
             cpal::SampleFormat::F32 => self.0.build_input_stream(
                 &stream_config,
-                move |data: &[f32], _| Self::forward_stream(data, channels, &mut on_samples, |s| s),
+                move |data: &[f32], _| forward_stream(data, channels, &mut on_samples, |s| s),
                 err_fn,
                 None,
             )?,
             cpal::SampleFormat::I16 => self.0.build_input_stream(
                 &stream_config,
                 move |data: &[i16], _| {
-                    Self::forward_stream(data, channels, &mut on_samples, |s| {
+                    forward_stream(data, channels, &mut on_samples, |s| {
                         s as f32 / i16::MAX as f32
                     })
                 },
@@ -71,7 +71,7 @@ impl AudioInputSource {
             cpal::SampleFormat::U16 => self.0.build_input_stream(
                 &stream_config,
                 move |data: &[u16], _| {
-                    Self::forward_stream(data, channels, &mut on_samples, |s| {
+                    forward_stream(data, channels, &mut on_samples, |s| {
                         (s as f32 - i16::MAX as f32) / i16::MAX as f32
                     })
                 },
@@ -83,25 +83,6 @@ impl AudioInputSource {
 
         stream.play()?;
         Ok(stream)
-    }
-
-    fn forward_stream<S, F, M>(data: &[S], channels: usize, on_samples: &mut F, to_f32: M)
-    where
-        S: Copy,
-        F: FnMut(&[f32]),
-        M: Fn(S) -> f32,
-    {
-        if channels <= 1 {
-            let mono: Vec<f32> = data.iter().copied().map(&to_f32).collect();
-            on_samples(&mono);
-            return;
-        }
-        let mut mono = Vec::with_capacity(data.len() / channels);
-        for frame in data.chunks_exact(channels) {
-            let sum: f32 = frame.iter().copied().map(&to_f32).sum();
-            mono.push(sum / channels as f32);
-        }
-        on_samples(&mono);
     }
 }
 
@@ -132,4 +113,24 @@ impl Default for AudioInputSource {
         // todo proper error handling, maybe also figure out the default device in a better way
         AudioInputSource::list().pop().unwrap()
     }
+}
+
+
+fn forward_stream<S, F, M>(data: &[S], channels: usize, on_samples: &mut F, to_f32: M)
+where
+    S: Copy,
+    F: FnMut(&[f32]),
+    M: Fn(S) -> f32,
+{
+    if channels <= 1 {
+        let mono: Vec<f32> = data.iter().copied().map(&to_f32).collect();
+        on_samples(&mono);
+        return;
+    }
+    let mut mono = Vec::with_capacity(data.len() / channels);
+    for frame in data.chunks_exact(channels) {
+        let sum: f32 = frame.iter().copied().map(&to_f32).sum();
+        mono.push(sum / channels as f32);
+    }
+    on_samples(&mono);
 }
