@@ -6,20 +6,24 @@ export component MainWindow inherits Window {
 
     in property <image> background-image;
     in property <image> cover-art;
-    in property <string> track-title: "—";
-    in property <string> track-artist: "Listening…";
+    in property <image> cover-art-blurred;
+    in property <string> track-title;
+    in property <string> track-artist;
     in property <string> track-album;
     in property <bool> paused: false;
+    in property <bool> track-shown: false;
+    in property <bool> audio-detected: false;
 
-    // Full-bleed background image.
+    // Background image. Sharp Shazam-supplied background when present;
+    // otherwise the heavily-blurred cover art (computed in Rust).
     Image {
-        source: background-image;
+        source: background-image.width > 0 ? background-image : cover-art-blurred;
         image-fit: cover;
         width: 100%;
         height: 100%;
     }
 
-    // Dark gradient overlay so foreground text stays legible regardless of
+    // Dark gradient overlay so foreground stays legible regardless of
     // the background's brightness.
     Rectangle {
         background: @linear-gradient(180deg,
@@ -30,8 +34,7 @@ export component MainWindow inherits Window {
         height: 100%;
     }
 
-    // Pause indicator in the top-right. Two filled bars rendered as
-    // rectangles — no asset needed, scales cleanly at any DPI.
+    // Pause indicator in the top-right.
     if paused: HorizontalLayout {
         x: parent.width - 80px;
         y: 32px;
@@ -51,9 +54,38 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Bottom-left content row: cover + texts. Sized explicitly so the layout
-    // engine has unambiguous dimensions to work with.
-    Rectangle {
+    // Overlay shown while no track is currently identified. Title and tone
+    // shift between idle (silent) and listening (audio detected).
+    if !track-shown: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #000000aa;
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 18px;
+
+            Text {
+                text: audio-detected ? "LISTENING" : "IDLE";
+                color: audio-detected ? #ffffff : #ffffff80;
+                font-size: 44px;
+                font-weight: 200;
+                letter-spacing: 12px;
+                horizontal-alignment: center;
+            }
+            if !audio-detected: Text {
+                text: "waiting for audio";
+                color: #ffffff60;
+                font-size: 16px;
+                font-weight: 300;
+                letter-spacing: 4px;
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    // Track display: shown when a track has been identified.
+    if track-shown: Rectangle {
         x: 64px;
         y: parent.height - 280px - 64px;
         width: parent.width - 128px;

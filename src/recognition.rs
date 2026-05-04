@@ -49,16 +49,24 @@ pub struct Identification {
 pub enum RecognitionEvent {
     /// Track identified — text only. Images stream in later via `ImagesReady`.
     Identified(Identification),
-    /// Decoded RGBA buffers for a previously-identified track. Decode runs
-    /// on the fetch worker so the UI thread never blocks on it.
+    /// Decoded RGBA buffers for a previously-identified track. Decode + blur
+    /// run on the fetch worker so the UI thread never blocks on it.
+    /// `cover_art_blurred` is a heavily-downsampled + blurred copy of the
+    /// cover, used as the background when Shazam doesn't supply a separate
+    /// background asset.
     ImagesReady {
         track_key: String,
         cover_art: Option<image::RgbaImage>,
+        cover_art_blurred: Option<image::RgbaImage>,
         background: Option<image::RgbaImage>,
     },
     NoMatch,
     /// Trailing silence duration; fires ~once per second while quiet.
     Silent(Duration),
+    /// Audio has been continuously above the silence threshold for ≥1 s —
+    /// fires once per silent→audible transition so the UI can leave idle
+    /// without waiting for the 5 s recognition tick.
+    AudioActive,
     Error(String),
 }
 
@@ -116,6 +124,8 @@ fn run_audio_worker(
     let silence_tail_samples = (SILENCE_TAIL_SECS * sample_rate as f32) as usize;
     let mut quiet_since: Option<Instant> = None;
     let mut last_silent_emit: Option<Instant> = None;
+    let mut audible_since: Option<Instant> = None;
+    let mut audible_announced = false;
 
     loop {
         let timeout = TICK.saturating_sub(last_tick.elapsed());
@@ -149,9 +159,20 @@ fn run_audio_worker(
                 emit(&on_event, RecognitionEvent::Silent(now.duration_since(started)));
                 last_silent_emit = Some(now);
             }
+
+            audible_since = None;
+            audible_announced = false;
         } else {
             quiet_since = None;
             last_silent_emit = None;
+
+            let now = Instant::now();
+            let started = *audible_since.get_or_insert(now);
+
+            if !audible_announced && now.duration_since(started) >= Duration::from_secs(1) {
+                emit(&on_event, RecognitionEvent::AudioActive);
+                audible_announced = true;
+            }
         }
 
         if last_tick.elapsed() < TICK || ring.len() < window_samples {
@@ -205,11 +226,20 @@ impl ImageCache {
                     (c.join().unwrap_or(None), b.join().unwrap_or(None))
                 });
 
+                // Only build the blurred fallback when no real background is
+                // available — otherwise the UI never reads it.
+                let cover_art_blurred = if background.is_none() {
+                    cover_art.as_ref().map(blur_for_background)
+                } else {
+                    None
+                };
+
                 emit(
                     &on_event,
                     RecognitionEvent::ImagesReady {
                         track_key: req.track_key,
                         cover_art,
+                        cover_art_blurred,
                         background,
                     },
                 );
@@ -239,6 +269,17 @@ fn fetch_or_cached(
 
 fn decode_rgba(bytes: &[u8]) -> Option<image::RgbaImage> {
     image::load_from_memory(bytes).ok().map(|i| i.into_rgba8())
+}
+
+/// Heavy downsample + light Gaussian to produce a blurred backdrop variant
+/// of cover art for the case where Shazam doesn't expose a separate
+/// background asset. Slint's `image-fit: cover` then upscales it,
+/// reinforcing the soft look.
+fn blur_for_background(cover: &image::RgbaImage) -> image::RgbaImage {
+    let small =
+        image::imageops::resize(cover, 128, 128, image::imageops::FilterType::Triangle);
+
+    image::imageops::fast_blur(&small, 4.0)
 }
 
 fn emit(sink: &EventSink, event: RecognitionEvent) {

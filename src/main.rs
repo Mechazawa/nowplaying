@@ -105,6 +105,7 @@ fn main() -> anyhow::Result<()> {
     let mut current: Option<String> = None;
     let mut misses: u32 = 0;
     let mut paused = false;
+    let mut audio_detected = false;
 
     let recognition_worker = recognition::RecognitionWorker::spawn(
         sample_rate,
@@ -112,7 +113,7 @@ fn main() -> anyhow::Result<()> {
         move |event| match event {
             recognition::RecognitionEvent::Identified(id) => {
                 misses = 0;
-                clear_paused(&mut paused, &weak);
+                mark_audible(&mut paused, &mut audio_detected, &weak);
 
                 if current.as_ref() == Some(&id.track_key) {
                     return;
@@ -134,12 +135,15 @@ fn main() -> anyhow::Result<()> {
                     w.set_track_artist(id.artist.into());
                     w.set_track_album(id.album.unwrap_or_default().into());
                     w.set_cover_art(Image::default());
+                    w.set_cover_art_blurred(Image::default());
                     w.set_background_image(Image::default());
+                    w.set_track_shown(true);
                 });
             }
             recognition::RecognitionEvent::ImagesReady {
                 track_key,
                 cover_art,
+                cover_art_blurred,
                 background,
             } => {
                 if current.as_ref() != Some(&track_key) {
@@ -147,22 +151,19 @@ fn main() -> anyhow::Result<()> {
                 }
 
                 on_ui(&weak, move |w| {
-                    let cover_img = cover_art.map(rgba_to_image);
-                    // Fall back to cover as backdrop when Shazam omits background art.
-                    let bg_img = background
-                        .map(rgba_to_image)
-                        .or_else(|| cover_img.clone());
-
-                    if let Some(img) = cover_img {
+                    if let Some(img) = cover_art.map(rgba_to_image) {
                         w.set_cover_art(img);
                     }
-                    if let Some(img) = bg_img {
+                    if let Some(img) = cover_art_blurred.map(rgba_to_image) {
+                        w.set_cover_art_blurred(img);
+                    }
+                    if let Some(img) = background.map(rgba_to_image) {
                         w.set_background_image(img);
                     }
                 });
             }
             recognition::RecognitionEvent::NoMatch => {
-                clear_paused(&mut paused, &weak);
+                mark_audible(&mut paused, &mut audio_detected, &weak);
                 misses += 1;
 
                 if misses == MISS_THRESHOLD && current.is_some() {
@@ -172,13 +173,22 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             recognition::RecognitionEvent::Silent(elapsed) => {
-                let should_pause = elapsed >= PAUSE_AFTER && current.is_some();
-
-                if should_pause && !paused {
-                    paused = true;
-                    println!("paused (silent for {:.0}s)", elapsed.as_secs_f32());
-                    set_paused_in_ui(&weak, true);
+                if elapsed < PAUSE_AFTER {
+                    return;
                 }
+
+                if current.is_some() {
+                    if !paused {
+                        paused = true;
+                        println!("paused (silent for {:.0}s)", elapsed.as_secs_f32());
+                        set_paused_in_ui(&weak, true);
+                    }
+                } else {
+                    set_audio_detected(&mut audio_detected, &weak, false);
+                }
+            }
+            recognition::RecognitionEvent::AudioActive => {
+                mark_audible(&mut paused, &mut audio_detected, &weak);
             }
             recognition::RecognitionEvent::Error(e) => eprintln!("recognition error: {e}"),
         },
@@ -196,13 +206,28 @@ fn main() -> anyhow::Result<()> {
 
 fn invoke_clear(weak: &slint::Weak<MainWindow>) {
     on_ui(weak, |w| {
-        w.set_track_title("—".into());
-        w.set_track_artist("Listening…".into());
         w.set_track_album(SharedString::default());
         w.set_cover_art(Image::default());
+        w.set_cover_art_blurred(Image::default());
         w.set_background_image(Image::default());
         w.set_paused(false);
+        w.set_track_shown(false);
     });
+}
+
+fn set_audio_detected(state: &mut bool, weak: &slint::Weak<MainWindow>, value: bool) {
+    if *state == value {
+        return;
+    }
+    *state = value;
+    on_ui(weak, move |w| w.set_audio_detected(value));
+}
+
+/// Combined "audio came back" transition: drops the paused indicator and
+/// flips `audio-detected` on. Called on Identified, NoMatch, and AudioActive.
+fn mark_audible(paused: &mut bool, audio_detected: &mut bool, weak: &slint::Weak<MainWindow>) {
+    clear_paused(paused, weak);
+    set_audio_detected(audio_detected, weak, true);
 }
 
 fn set_paused_in_ui(weak: &slint::Weak<MainWindow>, paused: bool) {
