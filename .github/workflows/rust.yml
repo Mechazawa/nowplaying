@@ -11,12 +11,45 @@ env:
 
 jobs:
   build:
-
     runs-on: ubuntu-latest
-
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            use-cross: false
+            run-tests: true
+          - target: aarch64-unknown-linux-gnu
+            use-cross: true
+            run-tests: false
     steps:
-    - uses: actions/checkout@v4
-    - name: Build
-      run: cargo build --verbose
-    - name: Run tests
-      run: cargo test --verbose
+      - uses: actions/checkout@v4
+
+      - name: Install target toolchain
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Install system dependencies (native)
+        if: matrix.use-cross == false
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            libfontconfig1-dev libasound2-dev libudev-dev libinput-dev \
+            libxkbcommon-dev libgbm-dev libdrm-dev libegl1-mesa-dev libgles2-mesa-dev
+
+      - name: Install cross
+        if: matrix.use-cross
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+
+      - name: Build (cargo)
+        if: matrix.use-cross == false
+        run: cargo build --release --target ${{ matrix.target }} --verbose
+
+      - name: Build (cross)
+        if: matrix.use-cross
+        run: cross build --release --target ${{ matrix.target }} --verbose
+
+      - name: Run tests
+        if: matrix.run-tests
+        run: cargo test --target ${{ matrix.target }} --verbose
