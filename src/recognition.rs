@@ -44,12 +44,6 @@ pub struct Identification {
     pub track_key: String,
 }
 
-#[derive(Debug, Clone)]
-pub struct RgbaImage {
-    pub width: u32,
-    pub height: u32,
-    pub bytes: Vec<u8>,
-}
 
 #[derive(Debug)]
 pub enum RecognitionEvent {
@@ -59,8 +53,8 @@ pub enum RecognitionEvent {
     /// on the fetch worker so the UI thread never blocks on it.
     ImagesReady {
         track_key: String,
-        cover_art: Option<RgbaImage>,
-        background: Option<RgbaImage>,
+        cover_art: Option<image::RgbaImage>,
+        background: Option<image::RgbaImage>,
     },
     NoMatch,
     /// Trailing silence duration; fires ~once per second while quiet.
@@ -120,9 +114,6 @@ fn run_audio_worker(
     let mut ring: VecDeque<f32> = VecDeque::with_capacity(window_samples);
     let mut last_tick = Instant::now();
     let silence_tail_samples = (SILENCE_TAIL_SECS * sample_rate as f32) as usize;
-    // First instant the trailing window dropped below the silence threshold,
-    // and the last instant we emitted a `Silent` event for the current
-    // contiguous quiet stretch (used to throttle to ~1 emission per second).
     let mut quiet_since: Option<Instant> = None;
     let mut last_silent_emit: Option<Instant> = None;
 
@@ -203,7 +194,7 @@ impl ImageCache {
         let request_tx_handle = request_tx.clone();
 
         let handle = thread::spawn(move || {
-            let cache: Cache<String, Option<RgbaImage>> = Cache::new(capacity);
+            let cache: Cache<String, Option<image::RgbaImage>> = Cache::new(capacity);
 
             while let Ok(req) = request_rx.recv() {
                 let (cover_art, background) = thread::scope(|s| {
@@ -231,9 +222,9 @@ impl ImageCache {
 
 fn fetch_or_cached(
     http: &Client,
-    cache: &Cache<String, Option<RgbaImage>>,
+    cache: &Cache<String, Option<image::RgbaImage>>,
     url: Option<&str>,
-) -> Option<RgbaImage> {
+) -> Option<image::RgbaImage> {
     let url = url?;
 
     if let Some(cached) = cache.get(url) {
@@ -246,15 +237,8 @@ fn fetch_or_cached(
     decoded
 }
 
-fn decode_rgba(bytes: &[u8]) -> Option<RgbaImage> {
-    let rgba = image::load_from_memory(bytes).ok()?.into_rgba8();
-    let (width, height) = rgba.dimensions();
-
-    Some(RgbaImage {
-        width,
-        height,
-        bytes: rgba.into_raw(),
-    })
+fn decode_rgba(bytes: &[u8]) -> Option<image::RgbaImage> {
+    image::load_from_memory(bytes).ok().map(|i| i.into_rgba8())
 }
 
 fn emit(sink: &EventSink, event: RecognitionEvent) {

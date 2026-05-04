@@ -45,9 +45,9 @@ fn get_backend(cli: &Cli) -> &'static str {
     "linuxkms"
 }
 
-fn rgba_to_image(img: recognition::RgbaImage) -> Image {
+fn rgba_to_image(img: image::RgbaImage) -> Image {
     let buffer =
-        SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&img.bytes, img.width, img.height);
+        SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(img.as_raw(), img.width(), img.height());
 
     Image::from_rgba8(buffer)
 }
@@ -148,9 +148,7 @@ fn main() -> anyhow::Result<()> {
 
                 on_ui(&weak, move |w| {
                     let cover_img = cover_art.map(rgba_to_image);
-                    // No background asset → reuse the cover as a full-bleed
-                    // backdrop. `image-fit: cover` stretches it; without a
-                    // blur shader it's unblurred but better than empty.
+                    // Fall back to cover as backdrop when Shazam omits background art.
                     let bg_img = background
                         .map(rgba_to_image)
                         .or_else(|| cover_img.clone());
@@ -170,7 +168,7 @@ fn main() -> anyhow::Result<()> {
                 if misses == MISS_THRESHOLD && current.is_some() {
                     println!("track ended");
                     current = None;
-                    invoke_clear(&weak, "—", "Listening…");
+                    invoke_clear(&weak);
                 }
             }
             recognition::RecognitionEvent::Silent(elapsed) => {
@@ -196,13 +194,10 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn invoke_clear(weak: &slint::Weak<MainWindow>, title: &'static str, artist: &'static str) {
-    let title = SharedString::from(title);
-    let artist = SharedString::from(artist);
-
-    on_ui(weak, move |w| {
-        w.set_track_title(title);
-        w.set_track_artist(artist);
+fn invoke_clear(weak: &slint::Weak<MainWindow>) {
+    on_ui(weak, |w| {
+        w.set_track_title("—".into());
+        w.set_track_artist("Listening…".into());
         w.set_track_album(SharedString::default());
         w.set_cover_art(Image::default());
         w.set_background_image(Image::default());
