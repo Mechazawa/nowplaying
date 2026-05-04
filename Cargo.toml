@@ -22,6 +22,3 @@ songrec-lib = { version = "0.5.3", default-features = false }
 [build-dependencies]
 slint-build = "1.16.1"
 
-[dev-dependencies]
-symphonia = { version = "0.5.5", default-features = false, features = ["mp3"] }
-

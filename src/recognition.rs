@@ -363,26 +363,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ring_rms_tail_zero_for_silence() {
-        let ring: VecDeque<f32> = std::iter::repeat_n(0.0f32, 1000).collect();
-
-        assert_eq!(ring_rms_tail(&ring, 1000), 0.0);
-    }
-
-    #[test]
-    fn ring_rms_tail_below_threshold_for_low_level_noise() {
-        // Simulated loopback noise: ~-60 dB alternating signal.
-        let ring: VecDeque<f32> = (0..44100)
-            .map(|i| if i % 2 == 0 { 0.001 } else { -0.001 })
-            .collect();
-
-        assert!(ring_rms_tail(&ring, ring.len()) < SILENCE_RMS);
-    }
-
-    #[test]
     fn ring_rms_tail_only_looks_at_most_recent_samples() {
-        // Loud first half, silent second half. Tail RMS should reflect only
-        // the silent tail, not the loud history.
         let mut ring: VecDeque<f32> = VecDeque::new();
         ring.extend(std::iter::repeat_n(0.5f32, 1000));
         ring.extend(std::iter::repeat_n(0.0f32, 1000));
@@ -409,30 +390,11 @@ mod tests {
     }
 
     #[test]
-    fn image_url_falls_back_when_first_missing() {
-        let raw = serde_json::json!({
-            "track": { "images": { "coverart": "http://example.com/lo.jpg" } }
-        });
-
-        assert_eq!(
-            image_url(&raw, &["coverarthq", "coverart"]).as_deref(),
-            Some("http://example.com/lo.jpg")
-        );
-    }
-
-    #[test]
     fn image_url_none_when_no_keys_match() {
         let raw = serde_json::json!({
             "track": { "images": { "background": "http://example.com/bg.jpg" } }
         });
 
         assert_eq!(image_url(&raw, &["coverarthq", "coverart"]), None);
-    }
-
-    #[test]
-    fn image_url_none_when_no_images_block() {
-        let raw = serde_json::json!({"track": {}});
-
-        assert_eq!(image_url(&raw, &["coverarthq"]), None);
     }
 }

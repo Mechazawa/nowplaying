@@ -3344,7 +3344,6 @@ dependencies = [
  "slint",
  "slint-build",
  "songrec-lib",
- "symphonia",
 ]
 
 [[package]]
