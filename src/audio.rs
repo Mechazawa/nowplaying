@@ -1,7 +1,11 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, Stream, SupportedStreamConfig};
+use rodio::buffer::SamplesBuffer;
+use rodio::source::UniformSourceIterator;
+use std::collections::VecDeque;
 use std::fmt::{Debug, Formatter};
+use std::sync::{Arc, Mutex};
 
 pub struct AudioInputSource(Device);
 
@@ -119,6 +123,133 @@ impl Default for AudioInputSource {
     }
 }
 
+/// Plays captured input audio back through the default output device. The
+/// `Stream` lives on the audio thread (and is `!Send` on macOS), so the
+/// struct is constructed and held by the main thread; producers receive a
+/// cheap [`PassthruWriter`] via [`Passthru::writer`] which is `Send + Sync`
+/// and can be moved into the input callback.
+pub struct Passthru {
+    writer: PassthruWriter,
+    _stream: Stream,
+}
+
+#[derive(Clone)]
+pub struct PassthruWriter {
+    queue: Arc<Mutex<VecDeque<f32>>>,
+    output_channels: usize,
+    output_rate: u32,
+    input_rate: u32,
+}
+
+impl Passthru {
+    pub fn start(input_rate: u32) -> Result<Self> {
+        let host = cpal::default_host();
+        let device = host
+            .default_output_device()
+            .context("no default output device available for passthru")?;
+
+        let supported = device.default_output_config()?;
+        let output_rate = supported.sample_rate().0;
+        let output_channels = supported.channels() as usize;
+        let sample_format = supported.sample_format();
+        let stream_config: cpal::StreamConfig = supported.into();
+
+        // ~1 s of buffered interleaved samples; the producer drops oldest on
+        // overflow so latency stays bounded if input outpaces output.
+        let buffer_cap = output_rate as usize * output_channels;
+        let queue: Arc<Mutex<VecDeque<f32>>> =
+            Arc::new(Mutex::new(VecDeque::with_capacity(buffer_cap)));
+        let queue_for_cb = Arc::clone(&queue);
+
+        let err_fn = |e| eprintln!("passthru output stream error: {e}");
+
+        let stream = match sample_format {
+            cpal::SampleFormat::F32 => device.build_output_stream(
+                &stream_config,
+                move |data: &mut [f32], _| fill_output(data, &queue_for_cb, |s| s),
+                err_fn,
+                None,
+            )?,
+            cpal::SampleFormat::I16 => device.build_output_stream(
+                &stream_config,
+                move |data: &mut [i16], _| fill_output(data, &queue_for_cb, f32_to_i16),
+                err_fn,
+                None,
+            )?,
+            cpal::SampleFormat::U16 => device.build_output_stream(
+                &stream_config,
+                move |data: &mut [u16], _| fill_output(data, &queue_for_cb, f32_to_u16),
+                err_fn,
+                None,
+            )?,
+            fmt => bail!("unsupported passthru output sample format: {fmt:?}"),
+        };
+
+        stream.play()?;
+
+        eprintln!(
+            "passthru: input {input_rate} Hz mono → output {output_rate} Hz × {output_channels} ch"
+        );
+
+        Ok(Self {
+            writer: PassthruWriter {
+                queue,
+                output_channels,
+                output_rate,
+                input_rate,
+            },
+            _stream: stream,
+        })
+    }
+
+    pub fn writer(&self) -> PassthruWriter {
+        self.writer.clone()
+    }
+}
+
+impl PassthruWriter {
+    /// Push mono input samples (in [-1.0, 1.0]) into the output queue,
+    /// resampling to the output device's rate and replicating across all
+    /// output channels. Drops the oldest samples on overflow to bound
+    /// latency.
+    pub fn push(&self, mono_samples: &[f32]) {
+        if mono_samples.is_empty() {
+            return;
+        }
+
+        let cap = self.output_rate as usize * self.output_channels;
+        let Ok(mut q) = self.queue.lock() else {
+            return;
+        };
+
+        if self.input_rate == self.output_rate {
+            for &s in mono_samples {
+                for _ in 0..self.output_channels {
+                    q.push_back(s);
+                }
+            }
+        } else {
+            for s in resample_mono_f32(mono_samples, self.input_rate, self.output_rate) {
+                for _ in 0..self.output_channels {
+                    q.push_back(s);
+                }
+            }
+        }
+
+        let len = q.len();
+        if len > cap {
+            q.drain(..len - cap);
+        }
+    }
+}
+
+fn fill_output<S>(data: &mut [S], queue: &Arc<Mutex<VecDeque<f32>>>, to_sample: fn(f32) -> S) {
+    if let Ok(mut q) = queue.lock() {
+        for slot in data.iter_mut() {
+            *slot = to_sample(q.pop_front().unwrap_or(0.0));
+        }
+    }
+}
 
 fn forward_stream<S, F, M>(data: &[S], channels: usize, on_samples: &mut F, to_f32: M)
 where
@@ -137,4 +268,29 @@ where
     };
 
     on_samples(mono);
+}
+
+pub(crate) fn f32_to_i16(s: f32) -> i16 {
+    (s.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16
+}
+
+/// `i16::MIN.unsigned_abs()` (=32768) — the symmetric centre used by the
+/// input pipeline's u16 → f32 conversion. The output side mirrors it so
+/// `f32(0.0)` round-trips to the same idle code as the capture side
+/// produced.
+const U16_CENTRE: f32 = i16::MIN.unsigned_abs() as f32;
+
+pub(crate) fn f32_to_u16(s: f32) -> u16 {
+    (s.clamp(-1.0, 1.0) * U16_CENTRE + U16_CENTRE) as u16
+}
+
+/// Resample arbitrary-rate mono f32 audio (samples in [-1.0, 1.0]) to a
+/// target rate. When `from_rate == to_rate` the rodio detour is skipped.
+pub(crate) fn resample_mono_f32(samples: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
+    if from_rate == to_rate {
+        return samples.to_vec();
+    }
+
+    let source = SamplesBuffer::new(1, from_rate, samples.to_vec());
+    UniformSourceIterator::new(source, 1, to_rate).collect()
 }

@@ -1,8 +1,7 @@
+use crate::audio::{f32_to_i16, resample_mono_f32};
 use anyhow::{Context, Result, anyhow};
 use quick_cache::sync::Cache;
 use reqwest::blocking::Client;
-use rodio::buffer::SamplesBuffer;
-use rodio::source::UniformSourceIterator;
 use songrec::fingerprinting::algorithm::SignatureGenerator;
 use songrec::fingerprinting::communication::recognize_song_from_signature;
 use std::collections::VecDeque;
@@ -18,21 +17,25 @@ const SHAZAM_RATE: u32 = 16000;
 /// How much audio is fed to Shazam per identification attempt. Shazam's
 /// algorithm typically needs 10–12 s of clean audio; we err on the longer
 /// side to give live-captured audio a better chance.
-const WINDOW_SECS: f32 = 12.0;
+const WINDOW_SECS: u32 = 12;
 
 /// How often we re-run recognition on the latest window.
 const TICK: Duration = Duration::from_secs(5);
 
-/// RMS amplitude (in normalised f32 units, i.e. samples in [-1.0, 1.0]) below
-/// which the window is considered silent and recognition is skipped. ~-45 dB.
-/// Music typically sits well above 0.05; loopback / digital silence is around
-/// 1e-5.
-const SILENCE_RMS: f32 = 0.006;
+/// Default RMS amplitude (in normalised f32 units, i.e. samples in
+/// [-1.0, 1.0]) below which the window is considered silent and recognition
+/// is skipped. ~-45 dB. Music typically sits well above 0.05; loopback /
+/// digital silence is around 1e-5. Override at runtime with
+/// `--silence-threshold`.
+pub const DEFAULT_SILENCE_RMS: f32 = 0.006;
+
+/// How often the verbose logger prints the trailing silence RMS.
+const VERBOSE_TICK: Duration = Duration::from_secs(5);
 
 /// Length of the trailing window used for silence detection. Shorter than the
 /// recognition window so a real pause is detected quickly even though the
 /// rolling 12 s window still has music in its older portion.
-const SILENCE_TAIL_SECS: f32 = 3.0;
+const SILENCE_TAIL_SECS: u32 = 3;
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -43,7 +46,6 @@ pub struct Identification {
     pub album: Option<String>,
     pub track_key: String,
 }
-
 
 #[derive(Debug)]
 pub enum RecognitionEvent {
@@ -79,7 +81,13 @@ pub struct RecognitionWorker {
 }
 
 impl RecognitionWorker {
-    pub fn spawn<F>(sample_rate: u32, user_agent: String, on_event: F) -> Result<Self>
+    pub fn spawn<F>(
+        sample_rate: u32,
+        user_agent: String,
+        silence_threshold: f32,
+        verbose: bool,
+        on_event: F,
+    ) -> Result<Self>
     where
         F: FnMut(RecognitionEvent) + Send + 'static,
     {
@@ -94,10 +102,18 @@ impl RecognitionWorker {
         let (images, image_request_tx) = ImageCache::spawn(http, 16, Arc::clone(&on_event));
 
         let (audio_tx, audio_rx) = mpsc::channel::<Vec<f32>>();
-        let window_samples = (WINDOW_SECS * sample_rate as f32) as usize;
+        let window_samples = (WINDOW_SECS * sample_rate) as usize;
 
         let audio_handle = thread::spawn(move || {
-            run_audio_worker(audio_rx, sample_rate, window_samples, image_request_tx, on_event);
+            run_audio_worker(
+                audio_rx,
+                sample_rate,
+                window_samples,
+                silence_threshold,
+                verbose,
+                image_request_tx,
+                on_event,
+            );
         });
 
         Ok(Self {
@@ -116,16 +132,25 @@ fn run_audio_worker(
     rx: Receiver<Vec<f32>>,
     sample_rate: u32,
     window_samples: usize,
+    silence_threshold: f32,
+    verbose: bool,
     image_request_tx: Sender<ImageRequest>,
     on_event: EventSink,
 ) {
     let mut ring: VecDeque<f32> = VecDeque::with_capacity(window_samples);
     let mut last_tick = Instant::now();
-    let silence_tail_samples = (SILENCE_TAIL_SECS * sample_rate as f32) as usize;
+    let silence_tail_samples = (SILENCE_TAIL_SECS * sample_rate) as usize;
     let mut quiet_since: Option<Instant> = None;
     let mut last_silent_emit: Option<Instant> = None;
     let mut audible_since: Option<Instant> = None;
     let mut audible_announced = false;
+    let mut last_verbose_emit = Instant::now();
+
+    if verbose {
+        eprintln!(
+            "[verbose] worker started: sample_rate={sample_rate} silence_threshold={silence_threshold:.4} window_secs={WINDOW_SECS}"
+        );
+    }
 
     loop {
         let timeout = TICK.saturating_sub(last_tick.elapsed());
@@ -142,11 +167,25 @@ fn run_audio_worker(
             Err(RecvTimeoutError::Disconnected) => return,
         }
 
+        let tail_rms = if ring.len() >= silence_tail_samples {
+            ring_rms_tail(&ring, silence_tail_samples)
+        } else {
+            0.0
+        };
+
         // Pause detection runs on every chunk against the trailing 3 s so the
         // UI flips to "paused" within ~3 s of audio actually stopping rather
         // than waiting for the next 5 s recognition tick.
-        let is_quiet = ring.len() >= silence_tail_samples
-            && ring_rms_tail(&ring, silence_tail_samples) < SILENCE_RMS;
+        let is_quiet = ring.len() >= silence_tail_samples && tail_rms < silence_threshold;
+
+        if verbose && last_verbose_emit.elapsed() >= VERBOSE_TICK {
+            eprintln!(
+                "[verbose] silence_rms={tail_rms:.5} threshold={silence_threshold:.5} quiet={is_quiet} ring_filled={}/{}",
+                ring.len(),
+                window_samples,
+            );
+            last_verbose_emit = Instant::now();
+        }
 
         if is_quiet {
             let now = Instant::now();
@@ -156,7 +195,10 @@ fn run_audio_worker(
                 .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(1));
 
             if due {
-                emit(&on_event, RecognitionEvent::Silent(now.duration_since(started)));
+                emit(
+                    &on_event,
+                    RecognitionEvent::Silent(now.duration_since(started)),
+                );
                 last_silent_emit = Some(now);
             }
 
@@ -182,7 +224,17 @@ fn run_audio_worker(
         last_tick = Instant::now();
 
         if is_quiet {
+            if verbose {
+                eprintln!("[verbose] tick: skipped (quiet)");
+            }
             continue;
+        }
+
+        if verbose {
+            eprintln!(
+                "[verbose] tick: running recognition on {} samples (rms={tail_rms:.5})",
+                ring.len()
+            );
         }
 
         match identify(ring.make_contiguous(), sample_rate) {
@@ -268,7 +320,9 @@ fn fetch_or_cached(
 }
 
 fn decode_rgba(bytes: &[u8]) -> Option<image::RgbaImage> {
-    image::load_from_memory(bytes).ok().map(|i| i.into_rgba8())
+    image::load_from_memory(bytes)
+        .ok()
+        .map(image::DynamicImage::into_rgba8)
 }
 
 /// Heavy downsample + light Gaussian to produce a blurred backdrop variant
@@ -276,8 +330,7 @@ fn decode_rgba(bytes: &[u8]) -> Option<image::RgbaImage> {
 /// background asset. Slint's `image-fit: cover` then upscales it,
 /// reinforcing the soft look.
 fn blur_for_background(cover: &image::RgbaImage) -> image::RgbaImage {
-    let small =
-        image::imageops::resize(cover, 128, 128, image::imageops::FilterType::Triangle);
+    let small = image::imageops::resize(cover, 128, 128, image::imageops::FilterType::Triangle);
 
     image::imageops::fast_blur(&small, 4.0)
 }
@@ -346,24 +399,18 @@ fn identify(samples: &[f32], sample_rate: u32) -> Result<Option<(Identification,
     )))
 }
 
-/// Resample arbitrary-rate mono f32 audio (samples in [-1.0, 1.0]) to 16 kHz
-/// mono i16, the format Shazam's algorithm requires. When the input is
-/// already at the target rate the rodio detour is skipped and we go straight
-/// to i16.
+/// Resample arbitrary-rate mono f32 audio to 16 kHz mono i16 — the format
+/// Shazam's algorithm requires. Skips the resample copy when the input is
+/// already at the target rate.
 fn resample_to_shazam(samples: &[f32], sample_rate: u32) -> Vec<i16> {
     if sample_rate == SHAZAM_RATE {
-        return samples.iter().map(|&s| f32_to_i16(s)).collect();
+        return samples.iter().copied().map(f32_to_i16).collect();
     }
 
-    let source = SamplesBuffer::new(1, sample_rate, samples.to_vec());
-
-    UniformSourceIterator::new(source, 1, SHAZAM_RATE)
+    resample_mono_f32(samples, sample_rate, SHAZAM_RATE)
+        .into_iter()
         .map(f32_to_i16)
         .collect()
-}
-
-fn f32_to_i16(s: f32) -> i16 {
-    (s.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16
 }
 
 fn fetch_image_bytes(http: &Client, url: &str) -> Option<Vec<u8>> {
@@ -409,7 +456,7 @@ mod tests {
         ring.extend(std::iter::repeat_n(0.5f32, 1000));
         ring.extend(std::iter::repeat_n(0.0f32, 1000));
 
-        assert_eq!(ring_rms_tail(&ring, 1000), 0.0);
+        assert!(ring_rms_tail(&ring, 1000) < f32::EPSILON);
         assert!(ring_rms_tail(&ring, 2000) > 0.3);
     }
 

@@ -22,6 +22,15 @@ cargo run --release -- --list-devices
 
 # pick a specific input device by name substring
 cargo run --release -- --device "USB"
+
+# tune the RMS threshold below which input is treated as silent
+cargo run --release -- --silence-threshold 0.01
+
+# print the trailing silence RMS every 5 s plus extra diagnostics
+cargo run --release -- --verbose
+
+# play captured input back through the default output device
+cargo run --release -- --passthru
 ```
 
 If neither `--windowed` nor `--kiosk` is passed, the backend is chosen

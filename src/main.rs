@@ -29,6 +29,22 @@ struct Cli {
     /// If omitted, the system default input is used.
     #[arg(long, value_name = "NAME")]
     device: Option<String>,
+
+    /// RMS amplitude (in normalised f32 units, samples in [-1.0, 1.0]) below
+    /// which the input is treated as silent and recognition is skipped.
+    /// Music typically sits well above 0.05; loopback / digital silence is
+    /// around 1e-5. Lower this if quiet audio isn't being recognised; raise
+    /// it if background hiss is keeping the worker busy.
+    #[arg(long, value_name = "RMS", default_value_t = recognition::DEFAULT_SILENCE_RMS)]
+    silence_threshold: f32,
+
+    /// Print the trailing silence RMS every 5 s plus extra diagnostics.
+    #[arg(long, short)]
+    verbose: bool,
+
+    /// Play captured input audio back through the default output device.
+    #[arg(long)]
+    passthru: bool,
 }
 
 fn get_backend(cli: &Cli) -> &'static str {
@@ -97,7 +113,7 @@ fn main() -> anyhow::Result<()> {
     let config = device.default_config()?;
     let sample_rate = config.sample_rate().0;
 
-    let user_agent = format!("{}/{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"),);
+    let user_agent = format!("{}/{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
 
     let window = MainWindow::new()?;
     let weak = window.as_weak();
@@ -110,6 +126,8 @@ fn main() -> anyhow::Result<()> {
     let recognition_worker = recognition::RecognitionWorker::spawn(
         sample_rate,
         user_agent,
+        cli.silence_threshold,
+        cli.verbose,
         move |event| match event {
             recognition::RecognitionEvent::Identified(id) => {
                 misses = 0;
@@ -194,8 +212,19 @@ fn main() -> anyhow::Result<()> {
         },
     )?;
 
+    let passthru = cli
+        .passthru
+        .then(|| audio::Passthru::start(sample_rate))
+        .transpose()?;
+    let passthru_writer = passthru.as_ref().map(audio::Passthru::writer);
+
     let _stream = device.stream(
-        move |samples| recognition_worker.ingest_f32(samples),
+        move |samples| {
+            if let Some(w) = &passthru_writer {
+                w.push(&samples);
+            }
+            recognition_worker.ingest_f32(samples);
+        },
         Some(&config),
     )?;
 
@@ -224,7 +253,7 @@ fn set_audio_detected(state: &mut bool, weak: &slint::Weak<MainWindow>, value: b
 }
 
 /// Combined "audio came back" transition: drops the paused indicator and
-/// flips `audio-detected` on. Called on Identified, NoMatch, and AudioActive.
+/// flips `audio-detected` on. Called on `Identified`, `NoMatch`, and `AudioActive`.
 fn mark_audible(paused: &mut bool, audio_detected: &mut bool, weak: &slint::Weak<MainWindow>) {
     clear_paused(paused, weak);
     set_audio_detected(audio_detected, weak, true);
