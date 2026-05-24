@@ -45,6 +45,11 @@ struct Cli {
     /// Play captured input audio back through the default output device.
     #[arg(long)]
     passthru: bool,
+
+    /// UI scale factor. Values < 1.0 shrink the UI (useful on small
+    /// kiosk displays like 720x576 composite); > 1.0 enlarges it.
+    #[arg(long, value_name = "FACTOR")]
+    scale: Option<f32>,
 }
 
 fn get_backend(cli: &Cli) -> &'static str {
@@ -99,6 +104,11 @@ fn main() -> anyhow::Result<()> {
 
         // SAFETY: set before any Slint API touches the backend selector.
         unsafe { std::env::set_var("SLINT_BACKEND", backend) };
+    }
+
+    if let Some(scale) = cli.scale {
+        // SAFETY: set before any Slint API reads SLINT_SCALE_FACTOR.
+        unsafe { std::env::set_var("SLINT_SCALE_FACTOR", scale.to_string()) };
     }
 
     let device = match cli.device {
