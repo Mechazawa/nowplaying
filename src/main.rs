@@ -121,7 +121,7 @@ fn main() -> anyhow::Result<()> {
     eprintln!("Device: {device:?}");
 
     let config = device.default_config()?;
-    let sample_rate = config.sample_rate().0;
+    let sample_rate = config.sample_rate();
 
     let user_agent = format!("{}/{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
 

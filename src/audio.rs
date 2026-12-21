@@ -3,6 +3,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, Stream, SupportedStreamConfig};
 use rodio::buffer::SamplesBuffer;
 use rodio::source::UniformSourceIterator;
+use rodio::{ChannelCount, SampleRate};
 use std::collections::VecDeque;
 use std::fmt::{Debug, Formatter};
 use std::sync::{Arc, Mutex};
@@ -35,8 +36,8 @@ impl AudioInputSource {
             .context("host has no input devices")
             .ok()?
             .find(|d| {
-                d.name()
-                    .is_ok_and(|n| n.to_lowercase().contains(&needle_lc))
+                d.description()
+                    .is_ok_and(|desc| desc.name().to_lowercase().contains(&needle_lc))
             })?;
 
         Some(Self::new(device))
@@ -97,7 +98,10 @@ impl AudioInputSource {
 
 impl Debug for AudioInputSource {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        let name = self.0.name().unwrap_or_else(|_| "<unknown>".into());
+        let name = self
+            .0
+            .description()
+            .map_or_else(|_| "<unknown>".into(), |desc| desc.name().to_owned());
 
         write!(f, "{name} ")?;
 
@@ -106,7 +110,7 @@ impl Debug for AudioInputSource {
                 f,
                 "[default: ch={} rate={} fmt={:?}]",
                 cfg.channels(),
-                cfg.sample_rate().0,
+                cfg.sample_rate(),
                 cfg.sample_format(),
             ),
             Err(_) => write!(f, "[no default config]"),
@@ -149,7 +153,7 @@ impl Passthru {
             .context("no default output device available for passthru")?;
 
         let supported = device.default_output_config()?;
-        let output_rate = supported.sample_rate().0;
+        let output_rate = supported.sample_rate();
         let output_channels = supported.channels() as usize;
         let sample_format = supported.sample_format();
         let stream_config: cpal::StreamConfig = supported.into();
@@ -291,6 +295,8 @@ pub(crate) fn resample_mono_f32(samples: &[f32], from_rate: u32, to_rate: u32) -
         return samples.to_vec();
     }
 
-    let source = SamplesBuffer::new(1, from_rate, samples.to_vec());
-    UniformSourceIterator::new(source, 1, to_rate).collect()
+    let rate = |hz| SampleRate::new(hz).expect("audio devices report a non-zero sample rate");
+    let source = SamplesBuffer::new(ChannelCount::MIN, rate(from_rate), samples.to_vec());
+
+    UniformSourceIterator::new(source, ChannelCount::MIN, rate(to_rate)).collect()
 }
