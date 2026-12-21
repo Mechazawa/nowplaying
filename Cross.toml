@@ -1,4 +1,7 @@
 [target.aarch64-unknown-linux-gnu]
+# The image of the cross 0.2.5 release is Ubuntu 16.04, whose libinput is too old for the input
+# crate. This one is Ubuntu 24.04 (glibc 2.39).
+image = "ghcr.io/cross-rs/aarch64-unknown-linux-gnu@sha256:d0462a6ff71c2a5a37c3daad9acd3b659d2aa1fa7a33cff0c8eb96fe91f7c423"
 # libinput-dev:arm64 depends on python3:arm64, whose install script cannot run on an x86 build
 # host. libinput-dev is unpacked without its dependencies; libinput10 brings the runtime libraries
 # the linker needs.
