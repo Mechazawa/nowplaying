@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- `nowplaying-update.service` runs once per boot. A crash loop of `nowplaying.service` started it again on every restart, which used up the GitHub API rate limit. It now reads the release from the github.com download links, which have no API rate limit, and no longer needs `jq`.
+
 ## [1.0.0] - 2026-12-21
 
 ### Added

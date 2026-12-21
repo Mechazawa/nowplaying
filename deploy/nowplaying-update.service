@@ -7,3 +7,6 @@ After=network-online.target
 Type=oneshot
 ExecStart=/usr/local/bin/nowplaying-update
 TimeoutStartSec=120
+# Runs once per boot: nowplaying.service wants this unit, and a restart of nowplaying would
+# otherwise run it again.
+RemainAfterExit=yes

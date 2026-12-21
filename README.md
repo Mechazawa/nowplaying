@@ -48,7 +48,7 @@ automatically based on whether `WAYLAND_DISPLAY` / `DISPLAY` is set.
 - `nowplaying.service` runs `/usr/local/bin/nowplaying --kiosk` full screen on tty1.
 - `nowplaying-update.service` runs before it. It installs the binary of the latest
   [release](https://github.com/Mechazawa/nowplaying/releases) when its tag differs
-  from the installed version. It needs `curl` and `jq`.
+  from the installed version. It needs `curl`.
 
 ```sh
 sudo install -m 0755 deploy/nowplaying-update /usr/local/bin/
