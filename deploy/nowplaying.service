@@ -1,12 +1,14 @@
 [Unit]
 Description=now-playing display
-Wants=network-online.target sound.target
-After=network-online.target sound.target systemd-user-sessions.service
+Wants=network-online.target sound.target nowplaying-update.service
+After=network-online.target sound.target systemd-user-sessions.service nowplaying-update.service
+Conflicts=getty@tty1.service
+After=getty@tty1.service
 
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/nowplaying --kiosk
-Restart=on-failure
+Restart=always
 RestartSec=3
 
 StandardInput=tty

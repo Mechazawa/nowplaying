@@ -1,0 +1,9 @@
+[Unit]
+Description=Install the latest nowplaying release
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/nowplaying-update
+TimeoutStartSec=120

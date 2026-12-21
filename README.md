@@ -43,14 +43,26 @@ automatically based on whether `WAYLAND_DISPLAY` / `DISPLAY` is set.
 
 ## Running at boot
 
-A systemd unit is provided in [`nowplaying.service`](./nowplaying.service).
-Install the binary to `/usr/local/bin/nowplaying`, then:
+[`deploy/`](./deploy) has two systemd units for a Raspberry Pi (aarch64):
+
+- `nowplaying.service` runs `/usr/local/bin/nowplaying --kiosk` full screen on tty1.
+- `nowplaying-update.service` runs before it. It installs the binary of the latest
+  [release](https://github.com/Mechazawa/nowplaying/releases) when its tag differs
+  from the installed version. It needs `curl` and `jq`.
 
 ```sh
-sudo cp nowplaying.service /etc/systemd/system/
+sudo install -m 0755 deploy/nowplaying-update /usr/local/bin/
+sudo cp deploy/*.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now nowplaying.service
 ```
+
+## Releases
+
+A `v*` tag builds the aarch64 binary and publishes it as a GitHub release, with
+the tag's section of [`CHANGELOG.md`](./CHANGELOG.md) as the release notes. The
+tag must match the version in `Cargo.toml`, and the changelog must have a
+section for it.
 
 ## Development helpers
 

@@ -1,5 +1,9 @@
 [target.aarch64-unknown-linux-gnu]
+# libinput-dev:arm64 depends on python3:arm64, whose install script cannot run on an x86 build
+# host. libinput-dev is unpacked without its dependencies; libinput10 brings the runtime libraries
+# the linker needs.
 pre-build = [
     "dpkg --add-architecture $CROSS_DEB_ARCH",
-    "apt-get update && apt-get --assume-yes install libfontconfig1-dev:$CROSS_DEB_ARCH libasound2-dev:$CROSS_DEB_ARCH libudev-dev:$CROSS_DEB_ARCH libinput-dev:$CROSS_DEB_ARCH libxkbcommon-dev:$CROSS_DEB_ARCH libgbm-dev:$CROSS_DEB_ARCH libdrm-dev:$CROSS_DEB_ARCH libegl1-mesa-dev:$CROSS_DEB_ARCH libgles2-mesa-dev:$CROSS_DEB_ARCH",
+    "apt-get update && apt-get --assume-yes --no-install-recommends install libfontconfig1-dev:$CROSS_DEB_ARCH libasound2-dev:$CROSS_DEB_ARCH libudev-dev:$CROSS_DEB_ARCH libinput10:$CROSS_DEB_ARCH libxkbcommon-dev:$CROSS_DEB_ARCH libgbm-dev:$CROSS_DEB_ARCH libdrm-dev:$CROSS_DEB_ARCH",
+    "cd /tmp && apt-get download libinput-dev:$CROSS_DEB_ARCH && dpkg -x libinput-dev_*.deb /",
 ]

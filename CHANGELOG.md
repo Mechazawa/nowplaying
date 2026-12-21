@@ -1,0 +1,23 @@
+# Changelog
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). The release workflow publishes the section of a tag as its release notes.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-21
+
+### Added
+
+- Identifies the track on an audio input with Shazam every 5 seconds and shows the title, artist, album and cover art full screen, over the artist background or a blurred copy of the cover.
+- Shows "IDLE" while the input is silent, "LISTENING" while there is audio but no match, and a pause sign when a known track goes silent. The track clears after 3 recognitions in a row without a match.
+- Runs on bare DRM/KMS (`--kiosk`) or in a window (`--windowed`), and picks one from the session when neither flag is given.
+- `--list-devices` and `--device <NAME>` to list and choose the audio input.
+- `--silence-threshold <RMS>` sets the level below which the input counts as silent.
+- `--passthru` plays the input back through the default output device.
+- `--scale <FACTOR>` scales the UI for small or large displays.
+- `--verbose` prints the input level and recognition steps.
+- systemd units for a Raspberry Pi: `nowplaying.service` runs the display on tty1, and `nowplaying-update.service` installs the latest release at boot.
+- Release builds for aarch64 Linux, published on a `v*` tag.
+
+[Unreleased]: https://github.com/Mechazawa/nowplaying/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Mechazawa/nowplaying/releases/tag/v0.1.0
