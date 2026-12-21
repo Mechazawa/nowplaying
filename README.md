@@ -8,7 +8,7 @@ Built with Rust + [Slint](https://slint.dev/), targeting bare DRM/KMS on a
 small Linux device (e.g. a Raspberry Pi with an attached display) but also
 runs in a window on a desktop.
 
-![nowplaying showing Radiohead, Everything In Its Right Place](docs/screenshot.png)
+![nowplaying showing Madvillain, Meat Grinder](docs/screenshot.png)
 
 ## Usage
 
