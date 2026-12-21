@@ -3,12 +3,16 @@ use slint::{Image, Rgba8Pixel, SharedPixelBuffer, SharedString};
 use std::time::Duration;
 
 mod audio;
+mod lastfm;
+mod listenbrainz;
 mod recognition;
+mod scrobble;
 
 slint::include_modules!();
 
 const MISS_THRESHOLD: u32 = 3;
 const PAUSE_AFTER: Duration = Duration::from_secs(3);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Parser, Debug)]
 #[command(version, about = "now-playing display")]
@@ -50,6 +54,19 @@ struct Cli {
     /// kiosk displays like 720x576 composite); > 1.0 enlarges it.
     #[arg(long, value_name = "FACTOR")]
     scale: Option<f32>,
+
+    /// ListenBrainz user token (from https://listenbrainz.org/settings/). Submits what plays to
+    /// ListenBrainz.
+    #[arg(
+        long,
+        env = "LISTENBRAINZ_TOKEN",
+        hide_env_values = true,
+        value_name = "TOKEN"
+    )]
+    listenbrainz_token: Option<String>,
+
+    #[command(flatten)]
+    lastfm: Option<lastfm::Credentials>,
 }
 
 fn get_backend(cli: &Cli) -> &'static str {
@@ -111,7 +128,27 @@ fn main() -> anyhow::Result<()> {
         unsafe { std::env::set_var("SLINT_SCALE_FACTOR", scale.to_string()) };
     }
 
-    let user_agent = format!("{}/{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+    let http = reqwest::blocking::Client::builder()
+        .user_agent(format!(
+            "{}/{}",
+            env!("CARGO_PKG_NAME"),
+            env!("CARGO_PKG_VERSION")
+        ))
+        .timeout(HTTP_TIMEOUT)
+        .build()?;
+
+    let services: Vec<Box<dyn scrobble::Service>> = [
+        cli.listenbrainz_token.map(|token| {
+            Box::new(listenbrainz::ListenBrainz::new(http.clone(), token))
+                as Box<dyn scrobble::Service>
+        }),
+        cli.lastfm
+            .map(|credentials| Box::new(lastfm::LastFm::new(http.clone(), credentials)) as _),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let scrobbler = scrobble::Scrobbler::spawn(http.clone(), services);
 
     let window = MainWindow::new()?;
     let weak = window.as_weak();
@@ -122,18 +159,23 @@ fn main() -> anyhow::Result<()> {
     let mut audio_detected = false;
 
     let recognition_worker = recognition::RecognitionWorker::spawn(
-        user_agent,
+        http,
         cli.silence_threshold,
         cli.verbose,
         move |event| match event {
             recognition::RecognitionEvent::Identified(id) => {
                 misses = 0;
-                mark_audible(&mut paused, &mut audio_detected, &weak);
+                if mark_audible(&mut paused, &mut audio_detected, &weak) {
+                    scrobbler.iter().for_each(scrobble::Scrobbler::resumed);
+                }
 
                 if current.as_ref() == Some(&id.track_key) {
                     return;
                 }
                 current = Some(id.track_key.clone());
+                scrobbler
+                    .iter()
+                    .for_each(|scrobbler| scrobbler.started(id.clone()));
 
                 println!(
                     "now playing: {} — {}{}",
@@ -178,12 +220,15 @@ fn main() -> anyhow::Result<()> {
                 });
             }
             recognition::RecognitionEvent::NoMatch => {
-                mark_audible(&mut paused, &mut audio_detected, &weak);
+                if mark_audible(&mut paused, &mut audio_detected, &weak) {
+                    scrobbler.iter().for_each(scrobble::Scrobbler::resumed);
+                }
                 misses += 1;
 
                 if misses == MISS_THRESHOLD && current.is_some() {
                     println!("track ended");
                     current = None;
+                    scrobbler.iter().for_each(scrobble::Scrobbler::ended);
                     invoke_clear(&weak);
                 }
             }
@@ -196,6 +241,7 @@ fn main() -> anyhow::Result<()> {
                     if !paused {
                         paused = true;
                         println!("paused (silent for {:.0}s)", elapsed.as_secs_f32());
+                        scrobbler.iter().for_each(scrobble::Scrobbler::paused);
                         set_paused_in_ui(&weak, true);
                     }
                 } else {
@@ -203,11 +249,13 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             recognition::RecognitionEvent::AudioActive => {
-                mark_audible(&mut paused, &mut audio_detected, &weak);
+                if mark_audible(&mut paused, &mut audio_detected, &weak) {
+                    scrobbler.iter().for_each(scrobble::Scrobbler::resumed);
+                }
             }
             recognition::RecognitionEvent::Error(e) => eprintln!("recognition error: {e}"),
         },
-    )?;
+    );
 
     let passthru = cli.passthru.then(audio::Passthru::start).transpose()?;
     let passthru_writer = passthru.as_ref().map(audio::Passthru::writer);
@@ -248,18 +296,27 @@ fn set_audio_detected(state: &mut bool, weak: &slint::Weak<MainWindow>, value: b
 
 /// Combined "audio came back" transition: drops the paused indicator and
 /// flips `audio-detected` on. Called on `Identified`, `NoMatch`, and `AudioActive`.
-fn mark_audible(paused: &mut bool, audio_detected: &mut bool, weak: &slint::Weak<MainWindow>) {
-    clear_paused(paused, weak);
+/// Returns whether playback was paused.
+fn mark_audible(
+    paused: &mut bool,
+    audio_detected: &mut bool,
+    weak: &slint::Weak<MainWindow>,
+) -> bool {
+    let resumed = clear_paused(paused, weak);
     set_audio_detected(audio_detected, weak, true);
+
+    resumed
 }
 
 fn set_paused_in_ui(weak: &slint::Weak<MainWindow>, paused: bool) {
     on_ui(weak, move |w| w.set_paused(paused));
 }
 
-fn clear_paused(paused: &mut bool, weak: &slint::Weak<MainWindow>) {
-    if *paused {
-        *paused = false;
+fn clear_paused(paused: &mut bool, weak: &slint::Weak<MainWindow>) -> bool {
+    let was_paused = std::mem::replace(paused, false);
+    if was_paused {
         set_paused_in_ui(weak, false);
     }
+
+    was_paused
 }

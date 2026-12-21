@@ -41,6 +41,26 @@ cargo run --release -- --kiosk --scale 0.6
 If neither `--windowed` nor `--kiosk` is passed, the backend is chosen
 automatically based on whether `WAYLAND_DISPLAY` / `DISPLAY` is set.
 
+## Scrobbling
+
+nowplaying can submit what plays to [ListenBrainz](https://listenbrainz.org),
+[Last.fm](https://www.last.fm), or both. Each one is off until its settings are
+given, as options or as environment variables:
+
+| Service | Options | Environment variables |
+|---|---|---|
+| ListenBrainz | `--listenbrainz-token` (from your [settings](https://listenbrainz.org/settings/)) | `LISTENBRAINZ_TOKEN` |
+| Last.fm | `--lastfm-api-key`, `--lastfm-api-secret`, `--lastfm-username`, `--lastfm-password` | `LASTFM_API_KEY`, `LASTFM_API_SECRET`, `LASTFM_USERNAME`, `LASTFM_PASSWORD` |
+
+Last.fm gives API accounts only to Pro subscribers, so it needs your own
+[API account](https://www.last.fm/api/account/create).
+
+A track shows as playing now when Shazam identifies it. It counts as a listen
+after half of it has played or after 4 minutes, whichever comes first; a track
+of 30 seconds or less never counts. The track length comes from Apple's public
+lookup API. Without a length, a track counts after 4 minutes, or when it ends
+after more than 30 seconds. A pause (silence) does not count as play time.
+
 ## Running at boot
 
 [`deploy/`](./deploy) has two systemd units for a Raspberry Pi (aarch64):
@@ -56,6 +76,10 @@ sudo cp deploy/*.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now nowplaying.service
 ```
+
+`nowplaying.service` reads the scrobbling environment variables from
+`/etc/nowplaying/nowplaying.env` when that file exists. Keep it readable by root
+only (`chmod 600`).
 
 ## Releases
 

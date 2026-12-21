@@ -7,6 +7,8 @@ After=getty@tty1.service
 
 [Service]
 Type=simple
+# Scrobbling credentials (LISTENBRAINZ_TOKEN, LASTFM_*), when the file exists.
+EnvironmentFile=-/etc/nowplaying/nowplaying.env
 ExecStart=/usr/local/bin/nowplaying --kiosk
 Restart=always
 RestartSec=3

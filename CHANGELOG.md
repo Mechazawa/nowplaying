@@ -4,6 +4,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Scrobbling to ListenBrainz (`--listenbrainz-token`) and to Last.fm with your own API account (`--lastfm-api-key`, `--lastfm-api-secret`, `--lastfm-username`, `--lastfm-password`), each optional and also settable through environment variables. A track shows as playing now when it is identified, and counts as a listen after half of it or 4 minutes has played. The track length comes from Apple's public lookup API.
+- `nowplaying.service` reads `/etc/nowplaying/nowplaying.env` when it exists.
+
 ### Changed
 
 - A missing input device no longer stops the app: it shows IDLE and opens the device as soon as it appears. A failed audio stream is opened again every 2 seconds, so it logs one line per attempt.

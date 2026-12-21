@@ -1,5 +1,5 @@
 use crate::audio::{f32_to_i16, resample_mono_f32};
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
 use quick_cache::sync::Cache;
 use reqwest::blocking::Client;
 use songrec::fingerprinting::algorithm::SignatureGenerator;
@@ -41,14 +41,15 @@ const VERBOSE_TICK: Duration = Duration::from_secs(5);
 /// rolling 12 s window still has music in its older portion.
 const SILENCE_TAIL_SECS: u32 = 3;
 
-const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
-
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Identification {
     pub title: String,
     pub artist: String,
     pub album: Option<String>,
     pub track_key: String,
+    /// How far into the track the audio was when Shazam matched it.
+    pub position: Duration,
+    pub apple_music_id: Option<String>,
 }
 
 #[derive(Debug)]
@@ -85,21 +86,10 @@ pub struct RecognitionWorker {
 }
 
 impl RecognitionWorker {
-    pub fn spawn<F>(
-        user_agent: String,
-        silence_threshold: f32,
-        verbose: bool,
-        on_event: F,
-    ) -> Result<Self>
+    pub fn spawn<F>(http: Client, silence_threshold: f32, verbose: bool, on_event: F) -> Self
     where
         F: FnMut(RecognitionEvent) + Send + 'static,
     {
-        let http = Client::builder()
-            .user_agent(user_agent)
-            .timeout(HTTP_TIMEOUT)
-            .build()
-            .context("building HTTP client")?;
-
         let on_event: EventSink = Arc::new(Mutex::new(on_event));
 
         let (images, image_request_tx) = ImageCache::spawn(http, 16, Arc::clone(&on_event));
@@ -116,11 +106,11 @@ impl RecognitionWorker {
             );
         });
 
-        Ok(Self {
+        Self {
             tx: audio_tx,
             _audio_handle: audio_handle,
             _images: images,
-        })
+        }
     }
 
     pub fn ingest_f32(&self, samples: Vec<f32>, sample_rate: u32) {
@@ -402,6 +392,22 @@ fn identify(samples: &[f32], sample_rate: u32) -> Result<Option<(Identification,
         .unwrap_or("")
         .to_string();
 
+    let position = response
+        .pointer("/matches/0/offset")
+        .and_then(serde_json::Value::as_f64)
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+        .unwrap_or_default();
+    let apple_music_id = track
+        .pointer("/hub/actions")
+        .and_then(|actions| actions.as_array())
+        .and_then(|actions| {
+            actions
+                .iter()
+                .find(|action| action["type"] == "applemusicplay")
+        })
+        .and_then(|action| action["id"].as_str())
+        .map(str::to_string);
+
     let request = ImageRequest {
         track_key: track_key.clone(),
         cover_url: image_url(&response, &["coverarthq", "coverart"]),
@@ -414,6 +420,8 @@ fn identify(samples: &[f32], sample_rate: u32) -> Result<Option<(Identification,
             artist,
             album,
             track_key,
+            position,
+            apple_music_id,
         },
         request,
     )))
