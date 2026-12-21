@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-21
+
 ### Added
 
 - Scrobbling to ListenBrainz (`--listenbrainz-token`) and to Last.fm with your own API account (`--lastfm-api-key`, `--lastfm-api-secret`, `--lastfm-username`, `--lastfm-password`), each optional and also settable through environment variables. A track shows as playing now when it is identified, and counts as a listen after half of it or 4 minutes has played. The track length comes from Apple's public lookup API.
@@ -34,5 +36,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - systemd units for a Raspberry Pi: `nowplaying.service` runs the display on tty1, and `nowplaying-update.service` installs the latest release at boot.
 - Release builds for aarch64 Linux, published on a `v*` tag.
 
-[Unreleased]: https://github.com/Mechazawa/nowplaying/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/Mechazawa/nowplaying/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/Mechazawa/nowplaying/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Mechazawa/nowplaying/releases/tag/v1.0.0
