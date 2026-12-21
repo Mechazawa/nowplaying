@@ -4,7 +4,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-21
+## [1.0.0] - 2026-12-21
 
 ### Added
 
@@ -19,5 +19,5 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - systemd units for a Raspberry Pi: `nowplaying.service` runs the display on tty1, and `nowplaying-update.service` installs the latest release at boot.
 - Release builds for aarch64 Linux, published on a `v*` tag.
 
-[Unreleased]: https://github.com/Mechazawa/nowplaying/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/Mechazawa/nowplaying/releases/tag/v0.1.0
+[Unreleased]: https://github.com/Mechazawa/nowplaying/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/Mechazawa/nowplaying/releases/tag/v1.0.0
