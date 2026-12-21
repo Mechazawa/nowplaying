@@ -8,6 +8,8 @@ Built with Rust + [Slint](https://slint.dev/), targeting bare DRM/KMS on a
 small Linux device (e.g. a Raspberry Pi with an attached display) but also
 runs in a window on a desktop.
 
+![nowplaying showing Radiohead, Everything In Its Right Place](docs/screenshot.png)
+
 ## Usage
 
 ```sh
@@ -31,6 +33,9 @@ cargo run --release -- --verbose
 
 # play captured input back through the default output device
 cargo run --release -- --passthru
+
+# shrink the UI for a small display (e.g. 720x576 composite)
+cargo run --release -- --kiosk --scale 0.6
 ```
 
 If neither `--windowed` nor `--kiosk` is passed, the backend is chosen
