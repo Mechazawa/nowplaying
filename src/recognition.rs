@@ -22,6 +22,10 @@ const WINDOW_SECS: u32 = 12;
 /// How often we re-run recognition on the latest window.
 const TICK: Duration = Duration::from_secs(5);
 
+/// Recognition interval while the last attempt matched: a playing track changes rarely, and each
+/// attempt is a Shazam request and a signature computation.
+const KNOWN_TRACK_TICK: Duration = Duration::from_secs(15);
+
 /// Default RMS amplitude (in normalised f32 units, i.e. samples in
 /// [-1.0, 1.0]) below which the window is considered silent and recognition
 /// is skipped. ~-45 dB. Music typically sits well above 0.05; loopback /
@@ -75,14 +79,13 @@ pub enum RecognitionEvent {
 type EventSink = Arc<Mutex<dyn FnMut(RecognitionEvent) + Send + 'static>>;
 
 pub struct RecognitionWorker {
-    tx: Sender<Vec<f32>>,
+    tx: Sender<(Vec<f32>, u32)>,
     _audio_handle: JoinHandle<()>,
     _images: ImageCache,
 }
 
 impl RecognitionWorker {
     pub fn spawn<F>(
-        sample_rate: u32,
         user_agent: String,
         silence_threshold: f32,
         verbose: bool,
@@ -101,14 +104,11 @@ impl RecognitionWorker {
 
         let (images, image_request_tx) = ImageCache::spawn(http, 16, Arc::clone(&on_event));
 
-        let (audio_tx, audio_rx) = mpsc::channel::<Vec<f32>>();
-        let window_samples = (WINDOW_SECS * sample_rate) as usize;
+        let (audio_tx, audio_rx) = mpsc::channel::<(Vec<f32>, u32)>();
 
         let audio_handle = thread::spawn(move || {
             run_audio_worker(
                 audio_rx,
-                sample_rate,
-                window_samples,
                 silence_threshold,
                 verbose,
                 image_request_tx,
@@ -123,40 +123,49 @@ impl RecognitionWorker {
         })
     }
 
-    pub fn ingest_f32(&self, samples: Vec<f32>) {
-        let _ = self.tx.send(samples);
+    pub fn ingest_f32(&self, samples: Vec<f32>, sample_rate: u32) {
+        let _ = self.tx.send((samples, sample_rate));
     }
 }
 
 fn run_audio_worker(
-    rx: Receiver<Vec<f32>>,
-    sample_rate: u32,
-    window_samples: usize,
+    rx: Receiver<(Vec<f32>, u32)>,
     silence_threshold: f32,
     verbose: bool,
     image_request_tx: Sender<ImageRequest>,
     on_event: EventSink,
 ) {
-    let mut ring: VecDeque<f32> = VecDeque::with_capacity(window_samples);
+    // Until the first chunk arrives there is no input device: the empty ring counts as silence.
+    let mut sample_rate = 0;
+    let mut window_samples = 0;
+    let mut silence_tail_samples = 0;
+    let mut ring: VecDeque<f32> = VecDeque::new();
     let mut last_tick = Instant::now();
-    let silence_tail_samples = (SILENCE_TAIL_SECS * sample_rate) as usize;
+    let mut tick = TICK;
     let mut quiet_since: Option<Instant> = None;
     let mut last_silent_emit: Option<Instant> = None;
     let mut audible_since: Option<Instant> = None;
     let mut audible_announced = false;
     let mut last_verbose_emit = Instant::now();
 
-    if verbose {
-        eprintln!(
-            "[verbose] worker started: sample_rate={sample_rate} silence_threshold={silence_threshold:.4} window_secs={WINDOW_SECS}"
-        );
-    }
-
     loop {
-        let timeout = TICK.saturating_sub(last_tick.elapsed());
+        let timeout = tick.saturating_sub(last_tick.elapsed());
 
         match rx.recv_timeout(timeout) {
-            Ok(chunk) => {
+            Ok((chunk, chunk_rate)) => {
+                if chunk_rate != sample_rate {
+                    sample_rate = chunk_rate;
+                    window_samples = (WINDOW_SECS * sample_rate) as usize;
+                    silence_tail_samples = (SILENCE_TAIL_SECS * sample_rate) as usize;
+                    ring = VecDeque::with_capacity(window_samples);
+
+                    if verbose {
+                        eprintln!(
+                            "[verbose] input: sample_rate={sample_rate} silence_threshold={silence_threshold:.4} window_secs={WINDOW_SECS}"
+                        );
+                    }
+                }
+
                 let overflow = (ring.len() + chunk.len()).saturating_sub(window_samples);
                 if overflow > 0 {
                     ring.drain(..overflow);
@@ -217,7 +226,11 @@ fn run_audio_worker(
             }
         }
 
-        if last_tick.elapsed() < TICK || ring.len() < window_samples {
+        if is_quiet {
+            tick = TICK;
+        }
+
+        if last_tick.elapsed() < tick || ring.len() < window_samples {
             continue;
         }
 
@@ -237,7 +250,14 @@ fn run_audio_worker(
             );
         }
 
-        match identify(ring.make_contiguous(), sample_rate) {
+        let result = identify(ring.make_contiguous(), sample_rate);
+        tick = if matches!(result, Ok(Some(_))) {
+            KNOWN_TRACK_TICK
+        } else {
+            TICK
+        };
+
+        match result {
             Ok(Some((id, request))) => {
                 emit(&on_event, RecognitionEvent::Identified(id));
                 let _ = image_request_tx.send(request);

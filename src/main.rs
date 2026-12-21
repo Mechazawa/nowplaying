@@ -111,18 +111,6 @@ fn main() -> anyhow::Result<()> {
         unsafe { std::env::set_var("SLINT_SCALE_FACTOR", scale.to_string()) };
     }
 
-    let device = match cli.device {
-        None => None,
-        Some(ref device) if device.is_empty() => None,
-        Some(device) => audio::AudioInputSource::find(&device),
-    }
-    .unwrap_or_default();
-
-    eprintln!("Device: {device:?}");
-
-    let config = device.default_config()?;
-    let sample_rate = config.sample_rate();
-
     let user_agent = format!("{}/{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
 
     let window = MainWindow::new()?;
@@ -134,7 +122,6 @@ fn main() -> anyhow::Result<()> {
     let mut audio_detected = false;
 
     let recognition_worker = recognition::RecognitionWorker::spawn(
-        sample_rate,
         user_agent,
         cli.silence_threshold,
         cli.verbose,
@@ -222,21 +209,18 @@ fn main() -> anyhow::Result<()> {
         },
     )?;
 
-    let passthru = cli
-        .passthru
-        .then(|| audio::Passthru::start(sample_rate))
-        .transpose()?;
+    let passthru = cli.passthru.then(audio::Passthru::start).transpose()?;
     let passthru_writer = passthru.as_ref().map(audio::Passthru::writer);
 
-    let _stream = device.stream(
-        move |samples| {
+    audio::capture(
+        cli.device.filter(|device| !device.is_empty()),
+        move |samples, sample_rate| {
             if let Some(w) = &passthru_writer {
-                w.push(&samples);
+                w.push(&samples, sample_rate);
             }
-            recognition_worker.ingest_f32(samples);
+            recognition_worker.ingest_f32(samples, sample_rate);
         },
-        Some(&config),
-    )?;
+    );
 
     window.run()?;
 

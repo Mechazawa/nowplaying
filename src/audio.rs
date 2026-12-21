@@ -6,7 +6,12 @@ use rodio::source::UniformSourceIterator;
 use rodio::{ChannelCount, SampleRate};
 use std::collections::VecDeque;
 use std::fmt::{Debug, Formatter};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+const REOPEN_DELAY: Duration = Duration::from_secs(2);
 
 pub struct AudioInputSource(Device);
 
@@ -43,18 +48,22 @@ impl AudioInputSource {
         Some(Self::new(device))
     }
 
-    pub fn stream<F: FnMut(Vec<f32>) + Send + 'static>(
-        &self,
-        mut on_samples: F,
-        config: Option<&SupportedStreamConfig>,
-    ) -> Result<Stream> {
-        let config_default = self.default_config()?;
-        let config = config.map_or(config_default, std::clone::Clone::clone);
+    pub fn system_default() -> Option<Self> {
+        cpal::default_host().default_input_device().map(Self::new)
+    }
 
+    pub fn stream<F, E>(
+        &self,
+        config: &SupportedStreamConfig,
+        mut on_samples: F,
+        err_fn: E,
+    ) -> Result<Stream>
+    where
+        F: FnMut(Vec<f32>) + Send + 'static,
+        E: FnMut(cpal::StreamError) + Send + 'static,
+    {
         let channels = config.channels() as usize;
         let stream_config = config.config();
-
-        let err_fn = |e| eprintln!("audio stream error: {e}");
 
         // u16 PCM is centred at 32768 (2^15), not at i16::MAX (32767). Using
         // `unsigned_abs(i16::MIN)` keeps the centre derived from std rather
@@ -118,13 +127,71 @@ impl Debug for AudioInputSource {
     }
 }
 
-impl Default for AudioInputSource {
-    fn default() -> Self {
-        cpal::default_host()
-            .default_input_device()
-            .map(Self::new)
-            .expect("no default input device")
-    }
+/// Captures mono audio from the input device whose name contains `device` (or the system default)
+/// on a thread of its own. A missing device or a failed stream is opened again every
+/// [`REOPEN_DELAY`], so a device that is plugged in later is picked up and a broken stream logs
+/// one line per attempt. `on_samples` gets each chunk with its sample rate.
+pub fn capture<F>(device: Option<String>, on_samples: F)
+where
+    F: Fn(Vec<f32>, u32) + Send + Sync + 'static,
+{
+    let on_samples = Arc::new(on_samples);
+
+    thread::spawn(move || {
+        let mut waiting = false;
+
+        loop {
+            match open_input(device.as_deref(), &on_samples) {
+                Ok((stream, errors)) => {
+                    waiting = false;
+
+                    if let Ok(error) = errors.recv() {
+                        eprintln!("audio input failed, opening it again: {error}");
+                    }
+
+                    drop(stream);
+                }
+                Err(error) if !waiting => {
+                    eprintln!("waiting for audio input: {error:#}");
+                    waiting = true;
+                }
+                Err(_) => {}
+            }
+
+            thread::sleep(REOPEN_DELAY);
+        }
+    });
+}
+
+fn open_input<F>(
+    device: Option<&str>,
+    on_samples: &Arc<F>,
+) -> Result<(Stream, Receiver<cpal::StreamError>)>
+where
+    F: Fn(Vec<f32>, u32) + Send + Sync + 'static,
+{
+    let source = match device {
+        Some(name) => AudioInputSource::find(name)
+            .with_context(|| format!("no input device matches {name:?}"))?,
+        None => AudioInputSource::system_default().context("no default input device")?,
+    };
+
+    let config = source.default_config()?;
+    let sample_rate = config.sample_rate();
+    let on_samples = Arc::clone(on_samples);
+    let (error_tx, errors) = mpsc::channel();
+
+    let stream = source.stream(
+        &config,
+        move |samples| on_samples(samples, sample_rate),
+        move |error| {
+            let _ = error_tx.send(error);
+        },
+    )?;
+
+    eprintln!("Device: {source:?}");
+
+    Ok((stream, errors))
 }
 
 /// Plays captured input audio back through the default output device. The
@@ -142,11 +209,10 @@ pub struct PassthruWriter {
     queue: Arc<Mutex<VecDeque<f32>>>,
     output_channels: usize,
     output_rate: u32,
-    input_rate: u32,
 }
 
 impl Passthru {
-    pub fn start(input_rate: u32) -> Result<Self> {
+    pub fn start() -> Result<Self> {
         let host = cpal::default_host();
         let device = host
             .default_output_device()
@@ -165,7 +231,12 @@ impl Passthru {
             Arc::new(Mutex::new(VecDeque::with_capacity(buffer_cap)));
         let queue_for_cb = Arc::clone(&queue);
 
-        let err_fn = |e| eprintln!("passthru output stream error: {e}");
+        let mut reported = false;
+        let err_fn = move |e| {
+            if !std::mem::replace(&mut reported, true) {
+                eprintln!("passthru output stream error (later ones are not shown): {e}");
+            }
+        };
 
         let stream = match sample_format {
             cpal::SampleFormat::F32 => device.build_output_stream(
@@ -191,16 +262,13 @@ impl Passthru {
 
         stream.play()?;
 
-        eprintln!(
-            "passthru: input {input_rate} Hz mono → output {output_rate} Hz × {output_channels} ch"
-        );
+        eprintln!("passthru: output {output_rate} Hz, {output_channels} channels");
 
         Ok(Self {
             writer: PassthruWriter {
                 queue,
                 output_channels,
                 output_rate,
-                input_rate,
             },
             _stream: stream,
         })
@@ -216,7 +284,7 @@ impl PassthruWriter {
     /// resampling to the output device's rate and replicating across all
     /// output channels. Drops the oldest samples on overflow to bound
     /// latency.
-    pub fn push(&self, mono_samples: &[f32]) {
+    pub fn push(&self, mono_samples: &[f32], input_rate: u32) {
         if mono_samples.is_empty() {
             return;
         }
@@ -226,14 +294,14 @@ impl PassthruWriter {
             return;
         };
 
-        if self.input_rate == self.output_rate {
+        if input_rate == self.output_rate {
             for &s in mono_samples {
                 for _ in 0..self.output_channels {
                     q.push_back(s);
                 }
             }
         } else {
-            for s in resample_mono_f32(mono_samples, self.input_rate, self.output_rate) {
+            for s in resample_mono_f32(mono_samples, input_rate, self.output_rate) {
                 for _ in 0..self.output_channels {
                     q.push_back(s);
                 }

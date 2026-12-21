@@ -4,8 +4,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- A missing input device no longer stops the app: it shows IDLE and opens the device as soon as it appears. A failed audio stream is opened again every 2 seconds, so it logs one line per attempt.
+- After a match, recognition runs every 15 seconds instead of every 5, which cuts the Shazam requests to a third while a known track plays. A miss or silence returns to every 5 seconds.
+
 ### Fixed
 
+- `--passthru` logs only the first output stream error.
 - `nowplaying-update.service` runs once per boot. A crash loop of `nowplaying.service` started it again on every restart, which used up the GitHub API rate limit. It now reads the release from the github.com download links, which have no API rate limit, and no longer needs `jq`.
 
 ## [1.0.0] - 2026-12-21
