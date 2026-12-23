@@ -1,4 +1,5 @@
 use crate::audio::{f32_to_i16, resample_mono_f32};
+use crate::level_meter::LevelMeter;
 use crate::track_length::TrackLengths;
 use anyhow::{Result, anyhow};
 use quick_cache::sync::Cache;
@@ -27,20 +28,12 @@ const TICK: Duration = Duration::from_secs(5);
 /// attempt is a Shazam request and a signature computation.
 const KNOWN_TRACK_TICK: Duration = Duration::from_secs(15);
 
-/// Default RMS amplitude (in normalised f32 units, i.e. samples in
-/// [-1.0, 1.0]) below which the window is considered silent and recognition
-/// is skipped. ~-45 dB. Music typically sits well above 0.05; loopback /
-/// digital silence is around 1e-5. Override at runtime with
-/// `--silence-threshold`.
+/// Default for `--silence-threshold`, in the units of [`LevelMeter::level`]. A record player with
+/// its hum filtered out measures about 0.0017, and quiet music from the same input 0.02.
 pub const DEFAULT_SILENCE_RMS: f32 = 0.006;
 
-/// How often the verbose logger prints the trailing silence RMS.
+/// How often the verbose logger prints the input level.
 const VERBOSE_TICK: Duration = Duration::from_secs(5);
-
-/// Length of the trailing window used for silence detection. Shorter than the
-/// recognition window so a real pause is detected quickly even though the
-/// rolling 12 s window still has music in its older portion.
-const SILENCE_TAIL_SECS: u32 = 3;
 
 #[derive(Clone, Debug)]
 pub struct Identification {
@@ -138,10 +131,10 @@ fn run_audio_worker(
     detail_request_tx: Sender<DetailRequest>,
     on_event: EventSink,
 ) {
-    // Until the first chunk arrives there is no input device: the empty ring counts as silence.
+    // Until the first chunk arrives there is no input device: that counts as silence.
     let mut sample_rate = 0;
     let mut window_samples = 0;
-    let mut silence_tail_samples = 0;
+    let mut meter: Option<LevelMeter> = None;
     let mut ring: VecDeque<f32> = VecDeque::new();
     let mut last_tick = Instant::now();
     let mut tick = TICK;
@@ -159,7 +152,13 @@ fn run_audio_worker(
                 if chunk_rate != sample_rate {
                     sample_rate = chunk_rate;
                     window_samples = (WINDOW_SECS * sample_rate) as usize;
-                    silence_tail_samples = (SILENCE_TAIL_SECS * sample_rate) as usize;
+                    meter = LevelMeter::new(sample_rate, silence_threshold)
+                        .inspect_err(|error| {
+                            eprintln!(
+                                "cannot measure the input level at {sample_rate} Hz: {error:?}"
+                            );
+                        })
+                        .ok();
                     ring = VecDeque::with_capacity(window_samples);
 
                     if verbose {
@@ -173,26 +172,21 @@ fn run_audio_worker(
                 if overflow > 0 {
                     ring.drain(..overflow);
                 }
+                meter.iter_mut().for_each(|meter| meter.push(&chunk));
                 ring.extend(chunk);
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
 
-        let tail_rms = if ring.len() >= silence_tail_samples {
-            ring_rms_tail(&ring, silence_tail_samples)
-        } else {
-            0.0
-        };
-
-        // Pause detection runs on every chunk against the trailing 3 s so the
-        // UI flips to "paused" within ~3 s of audio actually stopping rather
-        // than waiting for the next 5 s recognition tick.
-        let is_quiet = ring.len() >= silence_tail_samples && tail_rms < silence_threshold;
+        // Checked on every chunk, so the UI shows a pause within seconds of the audio stopping
+        // rather than at the next recognition tick.
+        let is_quiet = meter.as_ref().is_none_or(LevelMeter::is_silent);
+        let level = meter.as_ref().and_then(LevelMeter::level).unwrap_or(0.0);
 
         if verbose && last_verbose_emit.elapsed() >= VERBOSE_TICK {
             eprintln!(
-                "[verbose] silence_rms={tail_rms:.5} threshold={silence_threshold:.5} quiet={is_quiet} ring_filled={}/{}",
+                "[verbose] level={level:.5} threshold={silence_threshold:.5} quiet={is_quiet} ring_filled={}/{}",
                 ring.len(),
                 window_samples,
             );
@@ -248,7 +242,7 @@ fn run_audio_worker(
 
         if verbose {
             eprintln!(
-                "[verbose] tick: running recognition on {} samples (rms={tail_rms:.5})",
+                "[verbose] tick: running recognition on {} samples (level={level:.5})",
                 ring.len()
             );
         }
@@ -496,33 +490,9 @@ fn image_url(raw: &serde_json::Value, keys: &[&str]) -> Option<String> {
         .map(str::to_string)
 }
 
-/// RMS amplitude of the trailing `n` samples of `ring`.
-fn ring_rms_tail(ring: &VecDeque<f32>, n: usize) -> f32 {
-    let take = n.min(ring.len());
-    if take == 0 {
-        return 0.0;
-    }
-
-    let start = ring.len() - take;
-
-    let mean_sq: f32 = ring.range(start..).map(|&s| s * s).sum::<f32>() / take as f32;
-
-    mean_sq.sqrt()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ring_rms_tail_only_looks_at_most_recent_samples() {
-        let mut ring: VecDeque<f32> = VecDeque::new();
-        ring.extend(std::iter::repeat_n(0.5f32, 1000));
-        ring.extend(std::iter::repeat_n(0.0f32, 1000));
-
-        assert!(ring_rms_tail(&ring, 1000) < f32::EPSILON);
-        assert!(ring_rms_tail(&ring, 2000) > 0.3);
-    }
 
     #[test]
     fn image_url_prefers_first_match_in_order() {

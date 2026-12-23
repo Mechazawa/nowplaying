@@ -25,10 +25,10 @@ cargo run --release -- --list-devices
 # pick a specific input device by name substring
 cargo run --release -- --device "USB"
 
-# tune the RMS threshold below which input is treated as silent
+# tune the input level below which input is treated as silent (hum and clicks do not count)
 cargo run --release -- --silence-threshold 0.01
 
-# print the trailing silence RMS every 5 s plus extra diagnostics
+# print the input level every 5 s plus extra diagnostics
 cargo run --release -- --verbose
 
 # play captured input back through the default output device

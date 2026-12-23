@@ -5,6 +5,7 @@ use std::time::Duration;
 
 mod audio;
 mod lastfm;
+mod level_meter;
 mod listenbrainz;
 mod recognition;
 mod scrobble;
@@ -38,15 +39,13 @@ struct Cli {
     #[arg(long, value_name = "NAME")]
     device: Option<String>,
 
-    /// RMS amplitude (in normalised f32 units, samples in [-1.0, 1.0]) below
-    /// which the input is treated as silent and recognition is skipped.
-    /// Music typically sits well above 0.05; loopback / digital silence is
-    /// around 1e-5. Lower this if quiet audio isn't being recognised; raise
-    /// it if background hiss is keeping the worker busy.
+    /// Input level below which the input counts as silent and recognition is skipped, from 0 to 1:
+    /// the RMS amplitude above 150 Hz, without clicks. Lower it if quiet music is not recognised;
+    /// raise it if noise is taken for music. `--verbose` prints the current level.
     #[arg(long, value_name = "RMS", default_value_t = recognition::DEFAULT_SILENCE_RMS)]
     silence_threshold: f32,
 
-    /// Print the trailing silence RMS every 5 s plus extra diagnostics.
+    /// Print the input level every 5 s plus extra diagnostics.
     #[arg(long, short)]
     verbose: bool,
 

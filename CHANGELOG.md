@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - A progress bar with the estimated position in the track and its length. Shazam gives the position with every match, and Apple's public lookup API gives the length; without a length the bar stays hidden. `--no-progress` turns it off.
 
+### Changed
+
+- Silence detection ignores mains hum, a DC offset of the audio interface, and clicks: it uses the median level above 150 Hz over the last 3 seconds. `--silence-threshold` applies to that level, so a threshold tuned for an older version can need a new value.
+
 ### Fixed
 
 - The start time of a scrobble was about 12 seconds late, because Shazam gives the position at the start of the audio sample.
