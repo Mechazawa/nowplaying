@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- The display returns to IDLE when the input is silent and the track is 10 seconds past its end, or after 2 minutes of silence.
+
 ## [1.2.0] - 2026-12-23
 
 ### Added

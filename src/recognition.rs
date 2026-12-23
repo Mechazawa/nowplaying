@@ -84,10 +84,9 @@ pub struct RecognitionWorker {
 }
 
 impl RecognitionWorker {
-    /// Without `lengths`, no `LengthReady` events fire.
     pub fn spawn<F>(
         http: Client,
-        lengths: Option<Arc<TrackLengths>>,
+        lengths: Arc<TrackLengths>,
         silence_threshold: f32,
         verbose: bool,
         on_event: F,
@@ -282,7 +281,7 @@ struct DetailRequest {
 impl DetailFetcher {
     fn spawn(
         http: Client,
-        lengths: Option<Arc<TrackLengths>>,
+        lengths: Arc<TrackLengths>,
         capacity: usize,
         on_event: EventSink,
     ) -> (Self, Sender<DetailRequest>) {
@@ -296,7 +295,7 @@ impl DetailFetcher {
                 let (cover_art, background) = thread::scope(|s| {
                     let c = s.spawn(|| fetch_or_cached(&http, &cache, req.cover_url.as_deref()));
                     s.spawn(|| {
-                        let length = lengths.as_ref()?.get(req.apple_music_id.as_deref()?)?;
+                        let length = lengths.get(req.apple_music_id.as_deref()?)?;
                         emit(
                             &on_event,
                             RecognitionEvent::LengthReady {

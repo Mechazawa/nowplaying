@@ -1,7 +1,7 @@
 use clap::Parser;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer, SharedString};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 mod audio;
 mod lastfm;
@@ -15,6 +15,10 @@ slint::include_modules!();
 
 const MISS_THRESHOLD: u32 = 3;
 const PAUSE_AFTER: Duration = Duration::from_secs(3);
+/// A silent track is over this long after its end, or else after `IDLE_AFTER`: before its end the
+/// silence can be a pause.
+const END_GRACE: Duration = Duration::from_secs(10);
+const IDLE_AFTER: Duration = Duration::from_secs(2 * 60);
 /// Shazam's position varies a little between matches; smaller differences would make the bar jitter.
 const POSITION_TOLERANCE: Duration = Duration::from_secs(2);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -74,6 +78,24 @@ struct Cli {
 
     #[command(flatten)]
     lastfm: Option<lastfm::Credentials>,
+}
+
+struct CurrentTrack {
+    key: String,
+    position: Duration,
+    matched_at: Instant,
+    length: Option<Duration>,
+}
+
+impl CurrentTrack {
+    fn is_over(&self, silent_for: Duration) -> bool {
+        let position = self.position + self.matched_at.elapsed();
+
+        silent_for >= IDLE_AFTER
+            || self
+                .length
+                .is_some_and(|length| position >= length + END_GRACE)
+    }
 }
 
 fn get_backend(cli: &Cli) -> &'static str {
@@ -161,14 +183,14 @@ fn main() -> anyhow::Result<()> {
     let window = MainWindow::new()?;
     let weak = window.as_weak();
 
-    let mut current: Option<String> = None;
+    let mut current: Option<CurrentTrack> = None;
     let mut misses: u32 = 0;
     let mut paused = false;
     let mut audio_detected = false;
 
     let recognition_worker = recognition::RecognitionWorker::spawn(
         http,
-        (!cli.no_progress).then_some(lengths),
+        lengths,
         cli.silence_threshold,
         cli.verbose,
         move |event| match event {
@@ -180,7 +202,9 @@ fn main() -> anyhow::Result<()> {
 
                 let position = id.position.as_millis() as i64;
 
-                if current.as_ref() == Some(&id.track_key) {
+                if let Some(track) = current.as_mut().filter(|track| track.key == id.track_key) {
+                    track.position = id.position;
+                    track.matched_at = Instant::now();
                     on_ui(&weak, move |w| {
                         let drift = (w.get_track_position() - position).unsigned_abs();
 
@@ -190,7 +214,12 @@ fn main() -> anyhow::Result<()> {
                     });
                     return;
                 }
-                current = Some(id.track_key.clone());
+                current = Some(CurrentTrack {
+                    key: id.track_key.clone(),
+                    position: id.position,
+                    matched_at: Instant::now(),
+                    length: None,
+                });
                 scrobbler
                     .iter()
                     .for_each(|scrobbler| scrobbler.started(id.clone()));
@@ -223,7 +252,7 @@ fn main() -> anyhow::Result<()> {
                 cover_art_blurred,
                 background,
             } => {
-                if current.as_ref() != Some(&track_key) {
+                if current.as_ref().is_none_or(|track| track.key != track_key) {
                     return;
                 }
 
@@ -240,9 +269,14 @@ fn main() -> anyhow::Result<()> {
                 });
             }
             recognition::RecognitionEvent::LengthReady { track_key, length } => {
-                if current.as_ref() == Some(&track_key) {
+                let Some(track) = current.as_mut().filter(|track| track.key == track_key) else {
+                    return;
+                };
+                track.length = Some(length);
+
+                if !cli.no_progress {
                     on_ui(&weak, move |w| {
-                        w.set_track_length(length.as_millis() as i64)
+                        w.set_track_length(length.as_millis() as i64);
                     });
                 }
             }
@@ -264,16 +298,26 @@ fn main() -> anyhow::Result<()> {
                     return;
                 }
 
-                if current.is_some() {
+                if current
+                    .as_ref()
+                    .is_some_and(|track| !track.is_over(elapsed))
+                {
                     if !paused {
                         paused = true;
                         println!("paused (silent for {:.0}s)", elapsed.as_secs_f32());
                         scrobbler.iter().for_each(scrobble::Scrobbler::paused);
                         set_paused_in_ui(&weak, true);
                     }
-                } else {
-                    set_audio_detected(&mut audio_detected, &weak, false);
+                    return;
                 }
+
+                if current.take().is_some() {
+                    println!("track ended (silent for {:.0}s)", elapsed.as_secs_f32());
+                    paused = false;
+                    scrobbler.iter().for_each(scrobble::Scrobbler::ended);
+                    invoke_clear(&weak);
+                }
+                set_audio_detected(&mut audio_detected, &weak, false);
             }
             recognition::RecognitionEvent::AudioActive => {
                 if mark_audible(&mut paused, &mut audio_detected, &weak) {
@@ -346,4 +390,33 @@ fn clear_paused(paused: &mut bool, weak: &slint::Weak<MainWindow>) -> bool {
     }
 
     was_paused
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PAUSE: Duration = Duration::from_secs(5);
+
+    fn track(position_secs: u64, length_secs: Option<u64>) -> CurrentTrack {
+        CurrentTrack {
+            key: String::new(),
+            position: Duration::from_secs(position_secs),
+            matched_at: Instant::now(),
+            length: length_secs.map(Duration::from_secs),
+        }
+    }
+
+    #[test]
+    fn silence_past_the_end_of_a_track_ends_it() {
+        assert!(track(190, Some(180)).is_over(PAUSE));
+        assert!(!track(185, Some(180)).is_over(PAUSE));
+    }
+
+    #[test]
+    fn a_pause_ends_a_track_only_after_two_minutes() {
+        assert!(!track(60, Some(180)).is_over(PAUSE));
+        assert!(!track(60, None).is_over(PAUSE));
+        assert!(track(60, None).is_over(IDLE_AFTER));
+    }
 }
