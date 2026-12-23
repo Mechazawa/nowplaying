@@ -34,12 +34,22 @@ cargo run --release -- --verbose
 # play captured input back through the default output device
 cargo run --release -- --passthru
 
+# hide the progress bar
+cargo run --release -- --no-progress
+
 # shrink the UI for a small display (e.g. 720x576 composite)
 cargo run --release -- --kiosk --scale 0.6
 ```
 
 If neither `--windowed` nor `--kiosk` is passed, the backend is chosen
 automatically based on whether `WAYLAND_DISPLAY` / `DISPLAY` is set.
+
+## Progress bar
+
+Under the album, a bar shows the estimated position in the track. Shazam gives the
+position with every match, so it corrects itself about every 15 seconds. The track
+length comes from Apple's public lookup API; the bar stays hidden for a track that
+has no length there. `--no-progress` turns the bar off.
 
 ## Scrobbling
 

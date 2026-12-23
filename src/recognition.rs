@@ -1,4 +1,5 @@
 use crate::audio::{f32_to_i16, resample_mono_f32};
+use crate::track_length::TrackLengths;
 use anyhow::{Result, anyhow};
 use quick_cache::sync::Cache;
 use reqwest::blocking::Client;
@@ -47,7 +48,7 @@ pub struct Identification {
     pub artist: String,
     pub album: Option<String>,
     pub track_key: String,
-    /// How far into the track the audio was when Shazam matched it.
+    /// How far into the track the audio is at the moment of the `Identified` event.
     pub position: Duration,
     pub apple_music_id: Option<String>,
 }
@@ -67,6 +68,10 @@ pub enum RecognitionEvent {
         cover_art_blurred: Option<image::RgbaImage>,
         background: Option<image::RgbaImage>,
     },
+    LengthReady {
+        track_key: String,
+        length: Duration,
+    },
     NoMatch,
     /// Trailing silence duration; fires ~once per second while quiet.
     Silent(Duration),
@@ -82,17 +87,25 @@ type EventSink = Arc<Mutex<dyn FnMut(RecognitionEvent) + Send + 'static>>;
 pub struct RecognitionWorker {
     tx: Sender<(Vec<f32>, u32)>,
     _audio_handle: JoinHandle<()>,
-    _images: ImageCache,
+    _details: DetailFetcher,
 }
 
 impl RecognitionWorker {
-    pub fn spawn<F>(http: Client, silence_threshold: f32, verbose: bool, on_event: F) -> Self
+    /// Without `lengths`, no `LengthReady` events fire.
+    pub fn spawn<F>(
+        http: Client,
+        lengths: Option<Arc<TrackLengths>>,
+        silence_threshold: f32,
+        verbose: bool,
+        on_event: F,
+    ) -> Self
     where
         F: FnMut(RecognitionEvent) + Send + 'static,
     {
         let on_event: EventSink = Arc::new(Mutex::new(on_event));
 
-        let (images, image_request_tx) = ImageCache::spawn(http, 16, Arc::clone(&on_event));
+        let (details, detail_request_tx) =
+            DetailFetcher::spawn(http, lengths, 16, Arc::clone(&on_event));
 
         let (audio_tx, audio_rx) = mpsc::channel::<(Vec<f32>, u32)>();
 
@@ -101,7 +114,7 @@ impl RecognitionWorker {
                 audio_rx,
                 silence_threshold,
                 verbose,
-                image_request_tx,
+                detail_request_tx,
                 on_event,
             );
         });
@@ -109,7 +122,7 @@ impl RecognitionWorker {
         Self {
             tx: audio_tx,
             _audio_handle: audio_handle,
-            _images: images,
+            _details: details,
         }
     }
 
@@ -122,7 +135,7 @@ fn run_audio_worker(
     rx: Receiver<(Vec<f32>, u32)>,
     silence_threshold: f32,
     verbose: bool,
-    image_request_tx: Sender<ImageRequest>,
+    detail_request_tx: Sender<DetailRequest>,
     on_event: EventSink,
 ) {
     // Until the first chunk arrives there is no input device: the empty ring counts as silence.
@@ -250,7 +263,7 @@ fn run_audio_worker(
         match result {
             Ok(Some((id, request))) => {
                 emit(&on_event, RecognitionEvent::Identified(id));
-                let _ = image_request_tx.send(request);
+                let _ = detail_request_tx.send(request);
             }
             Ok(None) => emit(&on_event, RecognitionEvent::NoMatch),
             Err(e) => emit(&on_event, RecognitionEvent::Error(format!("{e:#}"))),
@@ -258,22 +271,28 @@ fn run_audio_worker(
     }
 }
 
-/// Self-contained image fetcher: owns an HTTP client, an LRU cache, and a
-/// worker thread that fetches + decodes cover + background concurrently per
-/// request, emitting `ImagesReady` through the shared sink.
-struct ImageCache {
+/// Fetches what Shazam's response only refers to: the images and the track length. Owns an HTTP
+/// client, an image cache, and a worker thread that fetches everything for a request concurrently,
+/// emitting `ImagesReady` and `LengthReady` through the shared sink.
+struct DetailFetcher {
     _handle: JoinHandle<()>,
 }
 
-struct ImageRequest {
+struct DetailRequest {
     track_key: String,
     cover_url: Option<String>,
     background_url: Option<String>,
+    apple_music_id: Option<String>,
 }
 
-impl ImageCache {
-    fn spawn(http: Client, capacity: usize, on_event: EventSink) -> (Self, Sender<ImageRequest>) {
-        let (request_tx, request_rx) = mpsc::channel::<ImageRequest>();
+impl DetailFetcher {
+    fn spawn(
+        http: Client,
+        lengths: Option<Arc<TrackLengths>>,
+        capacity: usize,
+        on_event: EventSink,
+    ) -> (Self, Sender<DetailRequest>) {
+        let (request_tx, request_rx) = mpsc::channel::<DetailRequest>();
         let request_tx_handle = request_tx.clone();
 
         let handle = thread::spawn(move || {
@@ -282,6 +301,18 @@ impl ImageCache {
             while let Ok(req) = request_rx.recv() {
                 let (cover_art, background) = thread::scope(|s| {
                     let c = s.spawn(|| fetch_or_cached(&http, &cache, req.cover_url.as_deref()));
+                    s.spawn(|| {
+                        let length = lengths.as_ref()?.get(req.apple_music_id.as_deref()?)?;
+                        emit(
+                            &on_event,
+                            RecognitionEvent::LengthReady {
+                                track_key: req.track_key.clone(),
+                                length,
+                            },
+                        );
+
+                        Some(())
+                    });
                     let b =
                         s.spawn(|| fetch_or_cached(&http, &cache, req.background_url.as_deref()));
 
@@ -351,7 +382,8 @@ fn emit(sink: &EventSink, event: RecognitionEvent) {
     }
 }
 
-fn identify(samples: &[f32], sample_rate: u32) -> Result<Option<(Identification, ImageRequest)>> {
+fn identify(samples: &[f32], sample_rate: u32) -> Result<Option<(Identification, DetailRequest)>> {
+    let heard_at = Instant::now();
     let resampled = resample_to_shazam(samples, sample_rate);
 
     if resampled.len() < 128 {
@@ -392,11 +424,14 @@ fn identify(samples: &[f32], sample_rate: u32) -> Result<Option<(Identification,
         .unwrap_or("")
         .to_string();
 
+    // Shazam's offset is the position at the start of the sample.
     let position = response
         .pointer("/matches/0/offset")
         .and_then(serde_json::Value::as_f64)
         .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
-        .unwrap_or_default();
+        .unwrap_or_default()
+        + Duration::from_secs_f64(samples.len() as f64 / f64::from(sample_rate))
+        + heard_at.elapsed();
     let apple_music_id = track
         .pointer("/hub/actions")
         .and_then(|actions| actions.as_array())
@@ -408,10 +443,11 @@ fn identify(samples: &[f32], sample_rate: u32) -> Result<Option<(Identification,
         .and_then(|action| action["id"].as_str())
         .map(str::to_string);
 
-    let request = ImageRequest {
+    let request = DetailRequest {
         track_key: track_key.clone(),
         cover_url: image_url(&response, &["coverarthq", "coverart"]),
         background_url: image_url(&response, &["background"]),
+        apple_music_id: apple_music_id.clone(),
     };
 
     Ok(Some((

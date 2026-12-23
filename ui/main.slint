@@ -1,3 +1,14 @@
+component TimeText inherits Text {
+    in property <duration> time;
+    property <int> seconds: Math.floor(time / 1s);
+
+    text: Math.floor(seconds / 60) + ":" + (Math.mod(seconds, 60) < 10 ? "0" : "") + Math.mod(seconds, 60);
+    color: #ffffffb0;
+    font-size: 22px;
+    // Digits differ in width, which would shift the bar every second.
+    min-width: 52px;
+}
+
 export component MainWindow inherits Window {
     title: "nowplaying";
     background: #0a0a0a;
@@ -10,9 +21,21 @@ export component MainWindow inherits Window {
     in property <string> track-title;
     in property <string> track-artist;
     in property <string> track-album;
+    in-out property <duration> track-position;
+    // 0 while the length is unknown; the progress bar is hidden then.
+    in property <duration> track-length;
     in property <bool> paused: false;
     in property <bool> track-shown: false;
     in property <bool> audio-detected: false;
+
+    // One redraw per second, which a Raspberry Pi 3 can afford.
+    Timer {
+        interval: 1s;
+        running: track-shown && !paused;
+        triggered => {
+            track-position += 1s;
+        }
+    }
 
     // Background image. Sharp Shazam-supplied background when present;
     // otherwise the heavily-blurred cover art (computed in Rust).
@@ -127,6 +150,32 @@ export component MainWindow inherits Window {
                 color: #ffffffb0;
                 font-size: 22px;
                 overflow: elide;
+            }
+            if track-length > 0s: HorizontalLayout {
+                property <duration> shown-position: min(track-position, track-length);
+
+                padding-top: 12px;
+                spacing: 20px;
+
+                TimeText { time: shown-position; }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+
+                    Rectangle {
+                        height: 8px;
+                        border-radius: 4px;
+                        background: #ffffff40;
+                        clip: true;
+
+                        Rectangle {
+                            x: 0;
+                            width: parent.width * (shown-position / track-length);
+                            background: #ffffff;
+                        }
+                    }
+                }
+                TimeText { time: track-length; }
             }
         }
     }

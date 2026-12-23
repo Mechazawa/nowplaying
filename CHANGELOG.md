@@ -4,6 +4,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- A progress bar with the estimated position in the track and its length. Shazam gives the position with every match, and Apple's public lookup API gives the length; without a length the bar stays hidden. `--no-progress` turns it off.
+
+### Fixed
+
+- The start time of a scrobble was about 12 seconds late, because Shazam gives the position at the start of the audio sample.
+
 ## [1.1.0] - 2026-12-21
 
 ### Added

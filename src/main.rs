@@ -1,5 +1,6 @@
 use clap::Parser;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer, SharedString};
+use std::sync::Arc;
 use std::time::Duration;
 
 mod audio;
@@ -7,11 +8,14 @@ mod lastfm;
 mod listenbrainz;
 mod recognition;
 mod scrobble;
+mod track_length;
 
 slint::include_modules!();
 
 const MISS_THRESHOLD: u32 = 3;
 const PAUSE_AFTER: Duration = Duration::from_secs(3);
+/// Shazam's position varies a little between matches; smaller differences would make the bar jitter.
+const POSITION_TOLERANCE: Duration = Duration::from_secs(2);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Parser, Debug)]
@@ -54,6 +58,10 @@ struct Cli {
     /// kiosk displays like 720x576 composite); > 1.0 enlarges it.
     #[arg(long, value_name = "FACTOR")]
     scale: Option<f32>,
+
+    /// Hide the progress bar with the estimated position in the track.
+    #[arg(long)]
+    no_progress: bool,
 
     /// ListenBrainz user token (from https://listenbrainz.org/settings/). Submits what plays to
     /// ListenBrainz.
@@ -148,7 +156,8 @@ fn main() -> anyhow::Result<()> {
     .into_iter()
     .flatten()
     .collect();
-    let scrobbler = scrobble::Scrobbler::spawn(http.clone(), services);
+    let lengths = Arc::new(track_length::TrackLengths::new(http.clone()));
+    let scrobbler = scrobble::Scrobbler::spawn(Arc::clone(&lengths), services);
 
     let window = MainWindow::new()?;
     let weak = window.as_weak();
@@ -160,6 +169,7 @@ fn main() -> anyhow::Result<()> {
 
     let recognition_worker = recognition::RecognitionWorker::spawn(
         http,
+        (!cli.no_progress).then_some(lengths),
         cli.silence_threshold,
         cli.verbose,
         move |event| match event {
@@ -169,7 +179,16 @@ fn main() -> anyhow::Result<()> {
                     scrobbler.iter().for_each(scrobble::Scrobbler::resumed);
                 }
 
+                let position = id.position.as_millis() as i64;
+
                 if current.as_ref() == Some(&id.track_key) {
+                    on_ui(&weak, move |w| {
+                        let drift = (w.get_track_position() - position).unsigned_abs();
+
+                        if u128::from(drift) > POSITION_TOLERANCE.as_millis() {
+                            w.set_track_position(position);
+                        }
+                    });
                     return;
                 }
                 current = Some(id.track_key.clone());
@@ -191,6 +210,8 @@ fn main() -> anyhow::Result<()> {
                     w.set_track_title(id.title.into());
                     w.set_track_artist(id.artist.into());
                     w.set_track_album(id.album.unwrap_or_default().into());
+                    w.set_track_position(position);
+                    w.set_track_length(0);
                     w.set_cover_art(Image::default());
                     w.set_cover_art_blurred(Image::default());
                     w.set_background_image(Image::default());
@@ -218,6 +239,13 @@ fn main() -> anyhow::Result<()> {
                         w.set_background_image(img);
                     }
                 });
+            }
+            recognition::RecognitionEvent::LengthReady { track_key, length } => {
+                if current.as_ref() == Some(&track_key) {
+                    on_ui(&weak, move |w| {
+                        w.set_track_length(length.as_millis() as i64)
+                    });
+                }
             }
             recognition::RecognitionEvent::NoMatch => {
                 if mark_audible(&mut paused, &mut audio_detected, &weak) {

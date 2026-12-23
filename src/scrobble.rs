@@ -1,7 +1,7 @@
 use crate::recognition::Identification;
+use crate::track_length::TrackLengths;
 use anyhow::Result;
-use quick_cache::unsync::Cache;
-use reqwest::blocking::Client;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -12,8 +12,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// end played more than half of it.
 const LISTEN_AFTER: Duration = Duration::from_secs(4 * 60);
 const MIN_TRACK_LENGTH: Duration = Duration::from_secs(30);
-
-const ITUNES_LOOKUP: &str = "https://itunes.apple.com/lookup";
 
 pub trait Service: Send {
     fn name(&self) -> &'static str;
@@ -35,13 +33,13 @@ pub struct Scrobbler {
 }
 
 impl Scrobbler {
-    pub fn spawn(http: Client, services: Vec<Box<dyn Service>>) -> Option<Self> {
+    pub fn spawn(lengths: Arc<TrackLengths>, services: Vec<Box<dyn Service>>) -> Option<Self> {
         if services.is_empty() {
             return None;
         }
 
         let (tx, rx) = mpsc::channel();
-        thread::spawn(move || run(&rx, TrackLengths::new(http), services));
+        thread::spawn(move || run(&rx, &lengths, services));
 
         Some(Self { tx })
     }
@@ -63,7 +61,7 @@ impl Scrobbler {
     }
 }
 
-fn run(rx: &Receiver<Playback>, mut lengths: TrackLengths, mut services: Vec<Box<dyn Service>>) {
+fn run(rx: &Receiver<Playback>, lengths: &TrackLengths, mut services: Vec<Box<dyn Service>>) {
     let mut current: Option<Play> = None;
 
     loop {
@@ -106,45 +104,6 @@ fn run(rx: &Receiver<Playback>, mut lengths: TrackLengths, mut services: Vec<Box
             }
             Err(RecvTimeoutError::Disconnected) => return,
         }
-    }
-}
-
-/// Track lengths from Apple's public lookup API, by the Apple Music id Shazam gives. Only found
-/// lengths are cached, so a failed lookup is tried again the next time the track plays.
-struct TrackLengths {
-    http: Client,
-    cache: Cache<String, Duration>,
-}
-
-impl TrackLengths {
-    fn new(http: Client) -> Self {
-        Self {
-            http,
-            cache: Cache::new(64),
-        }
-    }
-
-    fn get(&mut self, apple_music_id: &str) -> Option<Duration> {
-        if let Some(length) = self.cache.get(apple_music_id) {
-            return Some(*length);
-        }
-
-        let response: serde_json::Value = self
-            .http
-            .get(ITUNES_LOOKUP)
-            .query(&[("id", apple_music_id)])
-            .send()
-            .and_then(reqwest::blocking::Response::json)
-            .inspect_err(|error| eprintln!("track length lookup failed: {error}"))
-            .ok()?;
-        let length = response
-            .pointer("/results/0/trackTimeMillis")
-            .and_then(serde_json::Value::as_u64)
-            .map(Duration::from_millis)?;
-
-        self.cache.insert(apple_music_id.to_string(), length);
-
-        Some(length)
     }
 }
 
@@ -246,7 +205,7 @@ impl Play {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     #[derive(Clone, Default)]
     struct Recorder(Arc<Mutex<Vec<String>>>);
