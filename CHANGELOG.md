@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-23
+
 ### Changed
 
 - The display returns to IDLE when the input is silent and the track is 10 seconds past its end, or after 2 minutes of silence.
@@ -54,7 +56,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - systemd units for a Raspberry Pi: `nowplaying.service` runs the display on tty1, and `nowplaying-update.service` installs the latest release at boot.
 - Release builds for aarch64 Linux, published on a `v*` tag.
 
-[Unreleased]: https://github.com/Mechazawa/nowplaying/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/Mechazawa/nowplaying/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/Mechazawa/nowplaying/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Mechazawa/nowplaying/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Mechazawa/nowplaying/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Mechazawa/nowplaying/releases/tag/v1.0.0
